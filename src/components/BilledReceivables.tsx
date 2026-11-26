@@ -19,6 +19,7 @@ import {
   ChevronDown,
   ExternalLink,
   FolderKanban,
+  FileDown,
   Link2,
   Search,
   Undo2,
@@ -44,9 +45,10 @@ import {
   type ReceivableSources,
   type ReceivableStatus,
 } from "@/lib/receivables";
-import { PeriodFilter } from "@/components/PeriodFilter";
+import { monthName, PeriodFilter } from "@/components/PeriodFilter";
 import type { BillingFlowEntry } from "@/components/BillingFlowPreview";
 import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -120,6 +122,10 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
   const [issuer, setIssuer] = useState("all");
   const [issuerPickerOpen, setIssuerPickerOpen] = useState(false);
   const [category, setCategory] = useState("all");
+  const [branch, setBranch] = useState("all");
+  const [expectedFrom, setExpectedFrom] = useState("");
+  const [expectedTo, setExpectedTo] = useState("");
+  const [exporting, setExporting] = useState(false);
   const [period, setPeriod] = useState<Period>({ kind: "all" });
 
   const today = todayIso();
@@ -160,6 +166,33 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
   const clients = Array.from(new Set(rows.map((row) => row.entry.client))).sort((a, b) =>
     a.localeCompare(b, "pt-BR"),
   );
+  const cycleBranches = new Map(flow.cycles.map((cycle) => [cycle.id, cycle.branch_id]));
+  const branchFor = (row: Row) => {
+    const id = cycleBranches.get(row.entry.cycleId);
+    return id || (cycleBranches.has(row.entry.cycleId) ? "matrix" : "unknown");
+  };
+  const branches = [
+    ...new Map(
+      rows
+        .filter((row) => client === "all" || row.entry.client === client)
+        .map((row) => {
+          const id = branchFor(row);
+          return [
+            id,
+            id === "matrix"
+              ? "Matriz (sem filial/pátio)"
+              : id === "unknown"
+                ? "Filial não identificada"
+                : row.entry.branch,
+          ] as const;
+        }),
+    ),
+  ].sort((a, b) => a[1].localeCompare(b[1], "pt-BR"));
+  const expectedRange: Period =
+    expectedFrom || expectedTo
+      ? { kind: "range", from: expectedFrom, to: expectedTo }
+      : { kind: "all" };
+  const invalidRange = Boolean(expectedFrom && expectedTo && expectedFrom > expectedTo);
   const issuers = Array.from(
     new Map(
       rows.map((row) => [
@@ -174,6 +207,9 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
   const filtered = periodRows.filter(
     (row) =>
       (client === "all" || row.entry.client === client) &&
+      (branch === "all" || branchFor(row) === branch) &&
+      !invalidRange &&
+      inPeriod(row.expectedOn, expectedRange) &&
       matchesReceivableIssuer(row, issuer) &&
       (category === "all" || row.entry.category === category) &&
       (!query ||
@@ -215,6 +251,51 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
   ]
     .map((item) => item.error)
     .find(Boolean) as Error | undefined;
+
+  const exportPdf = async () => {
+    setExporting(true);
+    try {
+      const { createBilledReceivablesPdf } = await import("@/lib/billed-receivables-pdf");
+      const rangeLabel = (from: string, to: string) =>
+        from && to
+          ? `${formatDate(from)} a ${formatDate(to)}`
+          : from
+            ? `A partir de ${formatDate(from)}`
+            : `Até ${formatDate(to)}`;
+      const filters = [
+        `Situação: ${VIEWS.find((item) => item.id === view)?.label}`,
+        ...(issuer !== "all"
+          ? [`Quem fatura: ${issuers.find(([id]) => id === issuer)?.[1] || issuer}`]
+          : []),
+        ...(client !== "all" ? [`Cliente: ${client}`] : []),
+        ...(branch !== "all"
+          ? [`Filial ou pátio: ${branches.find(([id]) => id === branch)?.[1] || branch}`]
+          : []),
+        ...(category !== "all" ? [`Origem: ${CATEGORY_LABEL[category]}`] : []),
+        ...(period.kind === "month"
+          ? [`Período: ${monthName(period.month)}`]
+          : period.kind === "range" && (period.from || period.to)
+            ? [`Período: ${rangeLabel(period.from, period.to)}`]
+            : []),
+        ...(expectedRange.kind === "range"
+          ? [`Previsão: ${rangeLabel(expectedFrom, expectedTo)}`]
+          : []),
+        ...(search.trim() ? [`Busca: ${search.trim()}`] : []),
+      ];
+      const groups = new Map(
+        groupReceivablesByBulletin(shown).map((group) => [group.cycleId, group]),
+      );
+      const ordered = bulletins.flatMap((group) => {
+        const scoped = groups.get(group.cycleId);
+        return scoped ? [scoped] : [];
+      });
+      createBilledReceivablesPdf(ordered, filters).save(`resumo-faturado-${today}.pdf`);
+    } catch {
+      toast.error("Não foi possível gerar o PDF do Faturado.");
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const settle = (row: Row, receivedOn: string | null) => {
     const values = settlementInput(
@@ -345,7 +426,13 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
               aria-label="Buscar recebível"
             />
           </div>
-          <Select value={client} onValueChange={setClient}>
+          <Select
+            value={client}
+            onValueChange={(value) => {
+              setClient(value);
+              setBranch("all");
+            }}
+          >
             <SelectTrigger className="h-9 w-52" aria-label="Cliente">
               <SelectValue />
             </SelectTrigger>
@@ -353,6 +440,19 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
               <SelectItem value="all">Todos os clientes</SelectItem>
               {clients.map((name) => (
                 <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={branch} onValueChange={setBranch}>
+            <SelectTrigger className="h-9 w-56" aria-label="Filial ou pátio">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Todas as filiais e pátios</SelectItem>
+              {branches.map(([id, name]) => (
+                <SelectItem key={id} value={id}>
                   {name}
                 </SelectItem>
               ))}
@@ -422,6 +522,9 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
           </Select>
           {(search ||
             client !== "all" ||
+            branch !== "all" ||
+            expectedFrom ||
+            expectedTo ||
             issuer !== "all" ||
             category !== "all" ||
             period.kind !== "all") && (
@@ -432,6 +535,9 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
               onClick={() => {
                 setSearch("");
                 setClient("all");
+                setBranch("all");
+                setExpectedFrom("");
+                setExpectedTo("");
                 setIssuer("all");
                 setCategory("all");
                 setPeriod({ kind: "all" });
@@ -441,6 +547,43 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
               Limpar filtros
             </Button>
           )}
+        </div>
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b px-3 py-2">
+          <fieldset className="flex flex-wrap items-center gap-2">
+            <legend className="mb-1 text-xs font-medium">Previsão de recebimento</legend>
+            <Input
+              className="h-9 w-auto"
+              type="date"
+              aria-label="Previsão inicial"
+              value={expectedFrom}
+              max={expectedTo || undefined}
+              onChange={(event) => setExpectedFrom(event.target.value)}
+            />
+            <span className="text-xs text-muted-foreground">até</span>
+            <Input
+              className="h-9 w-auto"
+              type="date"
+              aria-label="Previsão final"
+              value={expectedTo}
+              min={expectedFrom || undefined}
+              onChange={(event) => setExpectedTo(event.target.value)}
+            />
+            {invalidRange && (
+              <p role="alert" className="text-xs text-destructive">
+                Confira a ordem das datas.
+              </p>
+            )}
+          </fieldset>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={exporting || isLoading || !!loadError || !shown.length}
+            onClick={() => void exportPdf()}
+          >
+            <FileDown className="size-4" />
+            {exporting ? "Gerando PDF…" : "Exportar resumo em PDF"}
+          </Button>
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2">
           <div className="flex flex-wrap gap-1">
@@ -468,7 +611,8 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
 
         <p className="border-b px-3 py-2 text-xs text-muted-foreground">
           Uma linha por BM, com o total a receber pela Jacoby. Os filtros localizam boletins; o
-          total inclui todas as suas origens. Expanda para conferir valores, projetos e baixas.
+          total inclui todas as suas origens. O PDF inclui apenas os lançamentos que correspondem
+          aos filtros. Expanda para conferir valores, projetos e baixas.
         </p>
         {loadError ? (
           <p className="p-8 text-center text-sm text-destructive">
