@@ -124,3 +124,22 @@ export function createTaskUploadLock() {
     }
   };
 }
+
+export async function uploadTaskAttachmentBatch(
+  files: File[],
+  upload: (file: File) => Promise<void>,
+  onFailure: (message: string) => void,
+) {
+  let uploaded = 0;
+  for (const file of files) {
+    try {
+      validateTaskAttachment(file);
+      await upload(file);
+      uploaded++;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Não foi possível anexar o arquivo.";
+      onFailure(`${file.name}: ${message}`);
+    }
+  }
+  return uploaded;
+}

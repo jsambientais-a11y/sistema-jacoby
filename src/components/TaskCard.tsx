@@ -1,3 +1,4 @@
+import { createTaskUploadLock, uploadTaskAttachment, uploadTaskAttachmentBatch } from "@/lib/task-attachments";
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -166,6 +167,8 @@ export function TaskCard({
   const fileRef = useRef<HTMLInputElement>(null);
   const descTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [attachmentUploading, setAttachmentUploading] = useState(false);
+  const attachmentUploadLock = useRef(createTaskUploadLock());
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [titleEditing, setTitleEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState(task.title);
@@ -413,47 +416,34 @@ export function TaskCard({
 
 
 
-  const uploadFile = async (file: File) => {
-    if (!user) return;
-    const safe =
-      file.name
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[^a-zA-Z0-9._-]+/g, "_")
-        .replace(/_+/g, "_")
-        .slice(-120) || "arquivo";
-    const path = `${task.id}/${Date.now()}-${safe}`;
-    const contentType = file.type || "application/octet-stream";
-    const { error: upErr } = await supabase.storage
-      .from("task-attachments")
-      .upload(path, file, { contentType, upsert: false });
-    if (upErr) {
-      toast.error(upErr.message);
-      return;
-    }
-    const { data, error } = await supabase
-      .from("attachments")
-      .insert({
-        task_id: task.id,
-        file_name: file.name,
-        storage_path: path,
-        mime_type: contentType,
-        size_bytes: file.size,
-        uploaded_by: user.id,
-      })
-      .select()
-      .single();
-    if (error) {
-      toast.error(error.message);
-      return;
-    }
-    const att = data as Attachment;
-    setAttachments((c) => [...c, att]);
-    if (att.mime_type?.startsWith("image/")) {
-      const { data: signed } = await supabase.storage
-        .from("task-attachments")
-        .createSignedUrl(att.storage_path, 3600);
-      if (signed) setThumbs((c) => ({ ...c, [att.id]: signed.signedUrl }));
+  const uploadFiles = async (files: File[]) => {
+    if (!user || !files.length) return;
+    try {
+      await attachmentUploadLock.current(async () => {
+        setAttachmentUploading(true);
+        try {
+          const uploaded = await uploadTaskAttachmentBatch(files, async (file) => {
+            const attachment = await uploadTaskAttachment({
+              client: supabase,
+              file,
+              taskId: task.id,
+              userId: user.id,
+            }) as Attachment;
+            setAttachments((current) => [...current, attachment]);
+            if (attachment.mime_type?.startsWith("image/")) {
+              const { data: signed } = await supabase.storage
+                .from("task-attachments")
+                .createSignedUrl(attachment.storage_path, 3600);
+              if (signed) setThumbs((current) => ({ ...current, [attachment.id]: signed.signedUrl }));
+            }
+          }, toast.error);
+          if (uploaded) toast.success(uploaded === 1 ? "Arquivo enviado." : `${uploaded} arquivos enviados.`);
+        } finally {
+          setAttachmentUploading(false);
+        }
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Não foi possível anexar os arquivos.");
     }
   };
 
@@ -1645,20 +1635,23 @@ export function TaskCard({
           <button
             type="button"
             onPointerDown={stop}
+            disabled={attachmentUploading}
             onClick={(e) => { stop(e); fileRef.current?.click(); }}
             className="flex w-full items-center gap-1.5 rounded px-1 py-0.5 text-left text-[11px] text-muted-foreground/70 hover:bg-muted hover:text-foreground"
           >
             <Upload className="h-3 w-3" />
-            <span>Adicionar arquivo</span>
+            <span>{attachmentUploading ? "Enviando…" : "Adicionar arquivos"}</span>
           </button>
           <input
             ref={fileRef}
             type="file"
+            multiple
+            disabled={attachmentUploading}
             hidden
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void uploadFile(f);
-              e.target.value = "";
+              const files = Array.from(e.currentTarget.files || []);
+              e.currentTarget.value = "";
+              void uploadFiles(files);
             }}
           />
         </div>

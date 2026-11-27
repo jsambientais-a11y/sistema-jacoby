@@ -16,7 +16,7 @@ const url = (source, jsx = false) =>
   `data:text/javascript;base64,${Buffer.from(compile(source, jsx)).toString("base64")}`;
 const load = (name) =>
   import(url(readFileSync(new URL(`../src/lib/${name}.ts`, import.meta.url), "utf8")));
-const { validateTaskAttachment, taskAttachmentPath, uploadTaskAttachment, createTaskUploadLock } =
+const { validateTaskAttachment, taskAttachmentPath, uploadTaskAttachment, createTaskUploadLock, uploadTaskAttachmentBatch } =
   await load("task-attachments");
 const { mayAppendFinalizedInvoice, invoiceAttachmentActionAllowed, mayCreateBulletin } =
   await load("billing-invoice-access");
@@ -130,6 +130,26 @@ test("resultado incerto nunca remove anexo possivelmente referenciado", async ()
     );
   }
 });
+test("lote continua depois de arquivo inválido ou falha individual", async () => {
+  const first = new File(["a"], "primeiro.pdf");
+  const empty = new File([], "vazio.pdf");
+  const failed = new File(["b"], "com-falha.pdf");
+  const last = new File(["c"], "último.pdf");
+  const errors = [];
+  const attempted = [];
+  const count = await uploadTaskAttachmentBatch(
+    [first, empty, failed, last],
+    async (file) => {
+      attempted.push(file.name);
+      if (file === failed) throw new Error("Falha na conexão");
+    },
+    (error) => errors.push(error),
+  );
+  assert.equal(count, 2);
+  assert.deepEqual(attempted, [first.name, failed.name, last.name]);
+  assert.deepEqual(errors, ["vazio.pdf: O arquivo está vazio.", "com-falha.pdf: Falha na conexão"]);
+});
+
 test("duplo upload não cria duas tarefas ou arquivos e libera trava após erro ou sucesso", async () => {
   const upload = createTaskUploadLock();
   let release,
@@ -376,8 +396,17 @@ test("dupla ação no formulário de edição executa só uma gravação e erro 
 });
 test("fluxos de tarefa mantêm cancelamento do seletor sem upload e aviso aponta para entregas", () => {
   const source = readFileSync(new URL("../src/components/TaskDialog.tsx", import.meta.url), "utf8");
-  assert.match(source, /if \(f\) (?:void )?upload(?:Sub)?File\(/);
-  assert.match(source, /e.target.value = ""/);
+  for (const component of ["TaskDialog", "TaskCard"]) {
+    const file = readFileSync(new URL(`../src/components/${component}.tsx`, import.meta.url), "utf8");
+    const pickers = [...file.matchAll(/<input\b[^>]*type="file"[\s\S]*?void uploadFiles\(files(?:, s)?\);/g)];
+    assert.equal(pickers.length, component === "TaskDialog" ? 2 : 1);
+    assert.match(file, /if \(![^\n]*files.length\) return;/);
+    for (const [picker] of pickers) {
+      assert.match(picker, /\bmultiple\b/);
+      assert.match(picker, /Array.from\(e.currentTarget.files \|\| \[\]\)/);
+      assert.match(picker, /e.currentTarget.value = ""/);
+    }
+  }
   assert.match(
     source,
     /\.\.\.buildPayload\(\),[\s\S]*?client_portal_visible: false,[\s\S]*?client_document_request: false/,

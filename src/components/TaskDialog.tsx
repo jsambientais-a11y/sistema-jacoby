@@ -1,7 +1,8 @@
 import {
   createTaskUploadLock,
   uploadTaskAttachment,
-  validateTaskAttachment,
+  uploadTaskAttachmentBatch,
+  MAX_TASK_ATTACHMENT_SIZE,
 } from "@/lib/task-attachments";
 import { useEffect, useRef, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
@@ -587,8 +588,6 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     setSubExpanded(prev => ({ ...prev, [id]: willOpen }));
     if (willOpen && !subAttachments[id]) await loadSubAttachments(id);
   };
-  const uploadSubFile = (st: Subtask, file: File) => uploadFile(file, st);
-
   const downloadSubFile = async (att: SubtaskAttachment) => {
     const { data, error } = await supabase.storage.from("task-attachments").download(att.storage_path);
     if (error) return toast.error(error.message);
@@ -625,38 +624,43 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   };
 
   // Attachments
-  const uploadFile = async (file: File, subtask?: Subtask) => {
+  const uploadFiles = async (files: File[], subtask?: Subtask) => {
+    if (!files.length) return;
     try {
       await attachmentUploadLock.current(async () => {
-        validateTaskAttachment(file);
         setAttachmentUploading(true);
         try {
+          if (!files.some((file) => file.size > 0 && file.size <= MAX_TASK_ATTACHMENT_SIZE)) {
+            await uploadTaskAttachmentBatch(files, async () => {}, toast.error);
+            return;
+          }
           const authenticated = await getAuthenticatedUser();
           if (!authenticated) return;
           const tid = await ensureTask();
           if (!tid) return;
-          const attachment = await uploadTaskAttachment({
-            client: authenticated.client,
-            file,
-            taskId: tid,
-            userId: authenticated.user.id,
-            subtaskId: subtask?.id,
-          });
-          if (currentTaskIdRef.current === tid) {
+          const uploaded = await uploadTaskAttachmentBatch(files, async (file) => {
+            const attachment = await uploadTaskAttachment({
+              client: authenticated.client,
+              file,
+              taskId: tid,
+              userId: authenticated.user.id,
+              subtaskId: subtask?.id,
+            });
+            if (currentTaskIdRef.current !== tid) return;
             if (subtask)
               setSubAttachments((prev) => ({
                 ...prev,
                 [subtask.id]: [...(prev[subtask.id] || []), attachment as SubtaskAttachment],
               }));
             else setAttachments((prev) => [...prev, attachment as Attachment]);
-          }
-          toast.success("Arquivo enviado");
+          }, toast.error);
+          if (uploaded) toast.success(uploaded === 1 ? "Arquivo enviado." : `${uploaded} arquivos enviados.`);
         } finally {
           setAttachmentUploading(false);
         }
       });
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Não foi possível anexar o arquivo.");
+      toast.error(error instanceof Error ? error.message : "Não foi possível anexar os arquivos.");
     }
   };
 
@@ -1122,15 +1126,16 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                               </div>
                             ))}
                             <label className="flex cursor-pointer items-center justify-center gap-2 rounded border border-dashed py-1.5 text-[11px] text-muted-foreground hover:bg-muted/40">
-                              <Paperclip className="h-3 w-3" /> Anexar arquivo
+                              <Paperclip className="h-3 w-3" /> {attachmentUploading ? "Enviando…" : "Anexar arquivos"}
                               <input
                                 type="file"
+                                multiple
                                 disabled={attachmentUploading}
                                 className="hidden"
                                 onChange={(e) => {
-                                  const f = e.target.files?.[0];
-                                  if (f) void uploadSubFile(s, f);
-                                  e.target.value = "";
+                                  const files = Array.from(e.currentTarget.files || []);
+                                  e.currentTarget.value = "";
+                                  void uploadFiles(files, s);
                                 }}
                               />
                             </label>
@@ -1226,15 +1231,16 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   </div>
                 ))}
                 <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed py-3 text-sm text-muted-foreground hover:bg-muted/40">
-                  <Paperclip className="h-4 w-4" /> Anexar arquivo
+                  <Paperclip className="h-4 w-4" /> {attachmentUploading ? "Enviando…" : "Anexar arquivos"}
                   <input
                     type="file"
+                    multiple
                     disabled={attachmentUploading}
                     className="hidden"
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) uploadFile(f);
-                      e.target.value = "";
+                      const files = Array.from(e.currentTarget.files || []);
+                      e.currentTarget.value = "";
+                      void uploadFiles(files);
                     }}
                   />
                 </label>
