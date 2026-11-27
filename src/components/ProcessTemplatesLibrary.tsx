@@ -10,12 +10,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
+const blankStep = { title: "", notes: null, assigneeId: null, offsetDays: null };
+
 export function ProcessTemplatesLibrary() {
   const [open, setOpen] = useState(false),
     [search, setSearch] = useState(""),
     [showDeleted, setShowDeleted] = useState(false);
   const [chosen, setChosen] = useState<ProcessTemplate | null>(null),
-    [draft, setDraft] = useState<ProcessTemplate | null>(null),
+    [draft, setDraft] = useState<(ProcessTemplate & { isNew?: boolean }) | null>(null),
     [deleting, setDeleting] = useState<ProcessTemplate | null>(null),
     [busy, setBusy] = useState(false);
   const writePending = useRef(false);
@@ -24,21 +26,53 @@ export function ProcessTemplatesLibrary() {
   const matches = (text: string) =>
     text.toLocaleLowerCase("pt-BR").includes(search.trim().toLocaleLowerCase("pt-BR"));
   const error = (e: unknown) =>
-    toast.error(e instanceof Error ? e.message : "Não foi possível salvar a alteração.");
+    toast.error(
+      e && typeof e === "object" && "message" in e && typeof e.message === "string"
+        ? e.message
+        : "Não foi possível salvar a alteração.",
+    );
+  const create = () => {
+    setDraft({
+      isNew: true,
+      id: crypto.randomUUID(),
+      name: "",
+      title: "",
+      description: "",
+      priority: null,
+      assigneeId: null,
+      columnId: null,
+      sourceTaskId: null,
+      steps: [],
+      createdAt: new Date().toISOString(),
+    });
+  };
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!draft || writePending.current) return;
     writePending.current = true;
     setBusy(true);
     try {
-      await templates.edit({
-        ...draft,
-        name: draft.name.trim(),
-        title: draft.title.trim(),
-        steps: draft.steps.map((s) => ({ ...s, title: s.title.trim() })),
-      });
+      const { isNew, ...model } = draft;
+      const template = {
+        ...model,
+        name: model.name.trim(),
+        title: model.title.trim() || (isNew ? model.name.trim() : ""),
+        steps: model.steps.map((step) => ({ ...step, title: step.title.trim() })),
+      };
+      if (!template.name || !template.title || template.steps.some((step) => !step.title)) {
+        throw new Error("Preencha o nome do modelo, o título do processo e as etapas adicionadas.");
+      }
+      if (isNew) {
+        const where = await templates.save(template);
+        setSearch("");
+        toast.success(
+          where === "shared" ? "Modelo salvo para a equipe." : "Modelo salvo neste navegador.",
+        );
+      } else {
+        await templates.edit(template);
+        toast.success("Modelo atualizado. Os processos existentes foram preservados.");
+      }
       setDraft(null);
-      toast.success("Modelo atualizado. Os processos existentes foram preservados.");
     } catch (e) {
       error(e);
     } finally {
@@ -121,9 +155,17 @@ export function ProcessTemplatesLibrary() {
               {showDeleted ? "Modelos excluídos" : "Modelos salvos"} (
               {(showDeleted ? templates.deleted : templates.data || []).length})
             </h3>
-            <Button variant="outline" size="sm" onClick={() => setShowDeleted(!showDeleted)}>
-              {showDeleted ? "Ver modelos salvos" : `Excluídos (${templates.deleted.length})`}
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {!showDeleted && templates.canManage && (
+                <Button size="sm" onClick={create}>
+                  <Plus className="mr-2 h-4 w-4" />
+                  Novo modelo
+                </Button>
+              )}
+              <Button variant="outline" size="sm" onClick={() => setShowDeleted(!showDeleted)}>
+                {showDeleted ? "Ver modelos salvos" : `Excluídos (${templates.deleted.length})`}
+              </Button>
+            </div>
           </div>
           {templates.error && (
             <p role="alert" className="text-sm text-destructive">
@@ -241,10 +283,13 @@ export function ProcessTemplatesLibrary() {
         }}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-          <DialogTitle>Editar modelo de processo</DialogTitle>
+          <DialogTitle>
+            {draft?.isNew ? "Novo modelo de processo" : "Editar modelo de processo"}
+          </DialogTitle>
           <DialogDescription>
-            As alterações valem para novos processos. Prazos relativos e responsáveis das etapas
-            existentes são preservados.
+            {draft?.isNew
+              ? "Defina o roteiro e as etapas que serão preenchidas ao usar o modelo."
+              : "As alterações valem para novos processos. Prazos relativos e responsáveis das etapas existentes são preservados."}
           </DialogDescription>
           {draft && (
             <form onSubmit={save} className="space-y-4">
@@ -258,10 +303,13 @@ export function ProcessTemplatesLibrary() {
                 />
               </div>
               <div className="space-y-2">
-                <Label htmlFor="model-title">Título do novo processo</Label>
+                <Label htmlFor="model-title">
+                  Título do novo processo{draft.isNew && " (opcional)"}
+                </Label>
                 <Input
                   id="model-title"
-                  required
+                  required={!draft.isNew}
+                  placeholder={draft.isNew ? "Usa o nome do modelo" : undefined}
                   value={draft.title}
                   onChange={(e) => setDraft({ ...draft, title: e.target.value })}
                 />
@@ -324,10 +372,7 @@ export function ProcessTemplatesLibrary() {
                 onClick={() =>
                   setDraft({
                     ...draft,
-                    steps: [
-                      ...draft.steps,
-                      { title: "", notes: null, assigneeId: null, offsetDays: null },
-                    ],
+                    steps: [...draft.steps, { ...blankStep }],
                   })
                 }
               >
@@ -343,7 +388,9 @@ export function ProcessTemplatesLibrary() {
                 >
                   Cancelar
                 </Button>
-                <Button disabled={busy}>{busy ? "Salvando…" : "Salvar alterações"}</Button>
+                <Button disabled={busy}>
+                  {busy ? "Salvando…" : draft.isNew ? "Salvar modelo" : "Salvar alterações"}
+                </Button>
               </div>
             </form>
           )}

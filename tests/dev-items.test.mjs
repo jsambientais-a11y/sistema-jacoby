@@ -196,7 +196,7 @@ test("arquivos de revisão persistem bytes somente no store local, separados por
 
 // Exercise actual model-library event handlers with minimal UI primitives and deterministic hooks.
 let modelTestSequence = 0;
-async function modelLibrary(edit) {
+async function modelLibrary(edit, save = async () => "shared") {
   const state = [],
     refs = [];
   let index = 0,
@@ -228,6 +228,7 @@ async function modelLibrary(edit) {
       deleted: [],
       canManage: true,
       edit,
+      save,
       remove: async () => {},
       restore: async () => {},
     },
@@ -264,6 +265,43 @@ async function modelLibrary(edit) {
     },
   };
 }
+test("novo modelo grava somente o roteiro, sem abrir um cadastro de tarefa", async () => {
+  const saved = [];
+  const ui = await modelLibrary(
+    async () => assert.fail("Criar um modelo não pode editar um modelo existente"),
+    async (template) => {
+      saved.push(template);
+      return "shared";
+    },
+  );
+  try {
+    const button = (name) => ui.find(ui.render(), (node) =>
+      node.type === "button" && React.Children.toArray(node.props.children).includes(name),
+    );
+    const fill = (id, value) =>
+      ui.find(ui.render(), (node) => node.props?.id === id).props.onChange({ target: { value } });
+    button("Novo modelo").props.onClick();
+    fill("model-name", " Limpeza de caixa ");
+    button("Adicionar etapa").props.onClick();
+    fill("model-step-0", " Solicitar orçamento ");
+    button("Adicionar etapa").props.onClick();
+    fill("model-step-1", "Agendar limpeza");
+    const form = () => ui.find(ui.render(), (node) => node.type === "form");
+    await form().props.onSubmit({ preventDefault() {} });
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].name, "Limpeza de caixa");
+    assert.equal(saved[0].title, "Limpeza de caixa");
+    assert.equal(saved[0].sourceTaskId, null);
+    assert.deepEqual(saved[0].steps.map((step) => step.title), [
+      "Solicitar orçamento",
+      "Agendar limpeza",
+    ]);
+    assert.equal(form(), null);
+    assert.equal(ui.find(ui.render(), (node) => node.props?.initialTemplate !== undefined).props.open, false);
+  } finally {
+    ui.cleanup();
+  }
+});
 test("editar modelo já existe: cancelar preserva modelo e não grava; título/ordem são enviados sem alterar instâncias", async () => {
   const saved = [];
   const ui = await modelLibrary(async (draft) => {

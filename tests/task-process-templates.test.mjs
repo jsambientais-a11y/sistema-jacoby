@@ -16,3 +16,15 @@ test('erro de armazenamento nao e escondido nem remove dados anteriores',()=>{co
 test('processos de dois clientes sao independentes e nao compartilham as etapas originais',()=>{const original=model();const first=instantiate(original,'client-a-task','2026-11-10',true,()=>crypto.randomUUID());const second=instantiate(original,'client-b-task','2026-12-05',true,()=>crypto.randomUUID());first[0].done=true;assert.equal(second[0].done,false);assert.notEqual(first[0].id,second[0].id);assert.equal(second[0].task_id,'client-b-task');assert.equal(second[0].due_date.slice(0,10),'2026-12-04')});
 
 test('recusa datas inexistentes e etapas em branco antes de criar qualquer processo',()=>{assert.throws(()=>instantiate(model(),'new','2026-02-30',true,()=>''),/prazo/);const invalid=model();invalid.steps[0].title=' ';assert.throws(()=>instantiate(invalid,'new','2026-11-10',true,()=>''),/título/)});
+
+test('um modelo sem tarefa de origem pode ser salvo, reaberto e usado', () => {
+  let data = null;
+  const storage = { getItem: () => data, setItem: (_, value) => { data = value; } };
+  const standalone = { ...model(), sourceTaskId: null };
+  store(storage, 'team', standalone);
+  const [restored] = read(storage, 'team');
+  assert.deepEqual(restored, standalone);
+  const entries = instantiate(restored, 'task-created-later', '2026-12-01', false, () => crypto.randomUUID());
+  assert.equal(entries.length, 2);
+  assert.ok(entries.every((entry) => entry.task_id === 'task-created-later'));
+});

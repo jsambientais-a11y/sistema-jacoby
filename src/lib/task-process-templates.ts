@@ -1,7 +1,7 @@
 export type ProcessStep = { title: string; notes: string | null; assigneeId: string | null; offsetDays: number | null };
 export type ProcessTemplate = {
   id: string; name: string; title: string; description: string; priority: string | null;
-  assigneeId: string | null; columnId: string | null; sourceTaskId: string;
+  assigneeId: string | null; columnId: string | null; sourceTaskId: string | null;
   steps: ProcessStep[]; createdAt: string;
 };
 type SourceTask = { id:string; title:string; description:string|null; priority:string|null; assignee_id:string|null; column_id:string|null; due_date:string|null };
@@ -31,7 +31,7 @@ export function validProcessTemplate(value:unknown): value is ProcessTemplate {
   if (!value || typeof value!=="object") return false;
   const item=value as ProcessTemplate;
   return typeof item.id==="string" && typeof item.name==="string" && typeof item.title==="string" &&
-    typeof item.description==="string" && typeof item.sourceTaskId==="string" && typeof item.createdAt==="string" &&
+    typeof item.description==="string" && (item.sourceTaskId===null || typeof item.sourceTaskId==="string") && typeof item.createdAt==="string" &&
     [item.assigneeId,item.columnId,item.priority].every(v=>v===null||typeof v==="string") &&
     Array.isArray(item.steps) && item.steps.every(step=>typeof step.title==="string" && (step.notes===null||typeof step.notes==="string") && (step.assigneeId===null||typeof step.assigneeId==="string") && (step.offsetDays===null||Number.isInteger(step.offsetDays)));
 }
