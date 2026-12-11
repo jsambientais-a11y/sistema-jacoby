@@ -70,6 +70,7 @@ function fixture({
   roles = [{ role: "admin" }],
   active = true,
   grant = true,
+  grantCheckError = false,
   authError = false,
   config = cfg,
   development = false,
@@ -81,6 +82,8 @@ function fixture({
   const client = {
     storage: { from: () => ({ list: async () => ({ data: [], error: null }) }) },
     rpc: async (name) => {
+      if (name === "has_active_chatgpt_oauth_session")
+        return { data: grant, error: grantCheckError ? new Error("private database error") : null };
       assert.equal(name, "iso_open_workspace");
       calls.push({ rpc: name });
       return { data: { state: isoState, revision: 1 }, error: null };
@@ -90,11 +93,6 @@ function fixture({
         data: { user: authError ? null : { id: userId, email: "owner@example.com" } },
         error: authError ? new Error("secret error") : null,
       }),
-      oauth: {
-        listGrants: async () => {
-          throw Error("Stateless server must pass the bearer explicitly");
-        },
-      },
     },
     from(table) {
       calls.push({ table, operations: [] });
@@ -140,14 +138,7 @@ function fixture({
       config,
       development,
       createClient: () => client,
-      fetch: async (url, options) => {
-        if (url.endsWith("/user/oauth/grants")) {
-          assert.match(options.headers.Authorization, /^Bearer /);
-          assert.equal(options.headers.apikey, cfg.key);
-          return Response.json(grant ? [{ client: { id: "dedicated-chatgpt" } }] : []);
-        }
-        return new Response("{}", { status: 404 });
-      },
+      fetch: async () => new Response(null, { status: 404 }),
     }),
   };
 }
@@ -241,6 +232,12 @@ test("rejeita cliente, outro admin, usuário desativado e Reinan na produção",
     assert.ok(f.calls.every((c) => ["user_roles", "profiles"].includes(c.table)));
   }
 });
+test("falha ao verificar a sessão bloqueia a ferramenta sem simular revogação", async () => {
+  const response = await fixture({ grantCheckError: true }).handle(req());
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "authorization_check_unavailable" });
+});
+
 test("não funciona com sessão comum, OAuth de outro client, issuer diferente, token expirado ou conexão revogada", async () => {
   for (const patch of [
     { client_id: undefined },
