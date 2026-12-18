@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { refreshTaskProfiles } from "@/hooks/use-data";
 import { MailPlus } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
@@ -32,6 +33,7 @@ export function IndividualDocumentRequest({
   submit,
 }: Props) {
   const { user } = useAuth();
+  const qc = useQueryClient();
   const [expanded, setExpanded] = useState(false);
   const [recipient, setRecipient] = useState("");
   const [title, setTitle] = useState("");
@@ -45,9 +47,10 @@ export function IndividualDocumentRequest({
     retry: false,
     staleTime: 0,
     queryFn: async () => {
-      const { data, error } = await supabase.rpc("individual_document_recipients", {
-        _client_id: clientId,
-      });
+      const [{ data, error }] = await Promise.all([
+        supabase.rpc("individual_document_recipients", { _client_id: clientId }),
+        refreshTaskProfiles(qc),
+      ]);
       if (error) throw error;
       return data ?? [];
     },
@@ -115,7 +118,7 @@ export function IndividualDocumentRequest({
                 Tentar novamente
               </button>
             </p>
-          ) : recipients.isPending || !profiles ? (
+          ) : recipients.isPending || recipients.isFetching || !profiles ? (
             <p className="text-sm">Consultando acessos…</p>
           ) : !users.length ? (
             <p className="text-sm">

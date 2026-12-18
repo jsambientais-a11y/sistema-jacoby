@@ -1274,6 +1274,7 @@ export function TaskCard({
                         label={"Responsáveis de " + s.title}
                         profiles={profiles}
                         clientId={task.client_id}
+                        clientName={client?.name}
                         value={subtaskAssigneeIds(s)}
                         onChange={(ids) => updateSubtaskAssignees(s, ids)}
                       />}

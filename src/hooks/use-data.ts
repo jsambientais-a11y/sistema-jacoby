@@ -1,7 +1,7 @@
 ﻿import { useEffect, useMemo } from "react";
 import { useAuth } from "@/hooks/use-auth";
 import { individualProcesses, permitsProcessClient } from "@/lib/process-client-access";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
 /**
@@ -290,25 +290,28 @@ export function useProfiles() {
   });
 }
 
-/** Perfis que podem participar de tarefas internas (sem acessos de clientes). */
+/** Colaboradores de Processos, inclusive individuais. Logins do Portal ficam de fora. */
+const taskProfilesQuery = {
+  queryKey: ["task_profiles"],
+  queryFn: async () => {
+    const [profilesResult, clientLinksResult] = await Promise.all([
+      supabase.from("profiles").select("id, full_name, avatar_url, is_active"),
+      supabase.from("client_user_links").select("user_id"),
+    ]);
+    if (profilesResult.error) throw profilesResult.error;
+    if (clientLinksResult.error) throw clientLinksResult.error;
+    const portalIds = new Set(clientLinksResult.data.map((link: { user_id: string }) => link.user_id));
+    return (profilesResult.data as Profile[]).filter((p) => !portalIds.has(p.id));
+  },
+};
+
 export function useTaskProfiles() {
-  return useQuery({
-    queryKey: ["task_profiles"],
-    queryFn: async () => {
-      const [profilesResult, clientLinksResult] = await Promise.all([
-        (supabase.from("profiles") as any).select("id, full_name, avatar_url, is_active"),
-        (supabase.from("client_user_links") as any).select("user_id"),
-      ]);
-      if (profilesResult.error) throw profilesResult.error;
-      if (clientLinksResult.error) throw clientLinksResult.error;
-      const clientAccessIds = new Set(
-        (clientLinksResult.data ?? []).map((link: { user_id: string }) => link.user_id),
-      );
-      return (profilesResult.data ?? []).filter(
-        (profile: Profile) => !clientAccessIds.has(profile.id),
-      ) as Profile[];
-    },
-  });
+  return useQuery({ ...taskProfilesQuery, refetchOnMount: true });
+}
+
+// A equipe pode cadastrar acessos em outra aba enquanto o Kanban permanece aberto.
+export function refreshTaskProfiles(qc: QueryClient) {
+  return qc.fetchQuery({ ...taskProfilesQuery, staleTime: 0 });
 }
 
 export function useTaskCollaborators() {

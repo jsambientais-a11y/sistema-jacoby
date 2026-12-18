@@ -141,7 +141,12 @@ function UsersPage() {
     },
   });
   const { data: clientLinks = [] } = useQuery({ queryKey: ["client_user_links"], queryFn: async () => ((await (supabase.from("client_user_links" as any) as any).select("user_id, client_id")).data ?? []) as { user_id: string; client_id: string }[] });
-  const refresh = () => { qc.invalidateQueries({ queryKey: ["profiles"] }); qc.invalidateQueries({ queryKey: ["roles"] }); qc.invalidateQueries({ queryKey: ["user_permissions"] }); qc.invalidateQueries({ queryKey: ["client_user_links"] }); qc.invalidateQueries({ queryKey: ["admin_profile_emails"] }); };
+  const refresh = () => {
+    for (const key of ["profiles", "roles", "user_permissions", "client_user_links", "admin_profile_emails",
+      "task_profiles", "eligible-subtask-assignees", "document-recipients"]) {
+      void qc.invalidateQueries({ queryKey: [key] });
+    }
+  };
   const createMutation = useMutation({ mutationFn: () => {
     return invokeAdminUserAccess(processAccessAction(false, false, taskClientIds), { ...form, taskClientIds });
   }, onSuccess: () => { refresh(); setCreateOpen(false); setForm(defaults); toast.success("Acesso criado com sucesso."); }, onError: (e: any) => toast.error(e?.message ?? "Erro ao criar acesso") });
@@ -174,7 +179,7 @@ function UsersPage() {
     // Login de cliente (a RAG, nesta tela) precisa do bloqueio real de entrada.
     if (roles.some((item: { user_id: string; role: string }) => item.user_id === userId && item.role === "client")) return setPortalAccessEnabled(userId, active);
     const { error } = await (supabase.from("profiles") as any).update({ is_active: active }).eq("id", userId); if (error) throw error;
-  }, onSuccess: () => { qc.invalidateQueries({ queryKey: ["profiles"] }); toast.success("Status atualizado"); }, onError: (e: any) => toast.error(e.message) });
+  }, onSuccess: () => { refresh(); toast.success("Status atualizado"); }, onError: (e: any) => toast.error(e.message) });
   const emailFor = (profile: any) => profileEmails.find((item) => item.id === profile.id)?.email ?? profile.email ?? null;
   const resetPasswordMutation = useMutation({
     mutationFn: async () => {

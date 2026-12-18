@@ -115,6 +115,8 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   const [priority, setPriority] = useState<Task["priority"]>("medium");
   const [columnId, setColumnId] = useState<string>("");
   const [clientId, setClientId] = useState<string>("");
+  const clientName = clients?.find((c) => c.id === clientId)?.name;
+  const [savedClientId, setSavedClientId] = useState("");
   const [assigneeId, setAssigneeId] = useState<string>("");
   const [collaboratorIds, setCollaboratorIds] = useState<string[]>([]);
   const [collaboratorPickerOpen, setCollaboratorPickerOpen] = useState(false);
@@ -123,6 +125,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   const [clientPortalVisible, setClientPortalVisible] = useState(false);
   const [clientDocumentRequest, setClientDocumentRequest] = useState(false);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
+  const clientChanged = !!currentTaskId && savedClientId !== clientId;
   const currentTaskIdRef = useRef<string | null>(null);
   const legacyDraftIdRef = useRef<string | null>(null);
 
@@ -140,7 +143,6 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
 
   const [subDueChanges, setSubDueChanges] = useState<Record<string, SubtaskDueChange[]>>({});
   const [subDueOpen, setSubDueOpen] = useState<Record<string, boolean>>({});
-  const [subExpanded, setSubExpanded] = useState<Record<string, boolean>>({});
 
   const [editingSubtaskId, setEditingSubtaskId] = useState<string | null>(null);
   const [subtaskTitleDraft, setSubtaskTitleDraft] = useState("");
@@ -170,6 +172,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   useEffect(() => {
     if (!open) return;
     setTemplateDraft(null);
+    setSavedClientId(task?.client_id ?? "");
     if (task) {
       setSubtasks([]); setComments([]); setAttachments([]); setCollaboratorIds([]);
       setFileStepId(null);
@@ -409,6 +412,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     });
     if (error) { toast.error(error.message); return null; }
     currentTaskIdRef.current = taskId;
+    setSavedClientId(clientId);
     setCurrentTaskId(taskId);
     await syncCollaborators(taskId);
     await supabase.from("task_history").insert({ task_id: taskId, user_id: authenticated.user.id, action: "created" });
@@ -496,6 +500,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       if (existingTaskId) {
         const { error } = await supabase.from("tasks").update(payload).eq("id", existingTaskId);
         if (error) throw error;
+        setSavedClientId(clientId);
         await syncCollaborators(existingTaskId);
         await supabase.from("task_history").insert({ task_id: existingTaskId, user_id: authenticated.user.id, action: "updated" });
         if (!(await commitPendingSubtask(existingTaskId))) return;
@@ -529,6 +534,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         } catch(error) {
           const rollback=await authenticated.client.from("tasks").delete().eq("id",taskId).eq("created_by",authenticated.user.id).select("id");
           if(rollback.error || !rollback.data?.some((row: { id: string })=>row.id===taskId)) {
+            setSavedClientId(clientId);
             currentTaskIdRef.current=taskId;setCurrentTaskId(taskId);
             throw new Error("O processo foi criado, mas algumas etapas falharam. Não crie novamente: confira a tarefa já criada.");
           }
@@ -578,6 +584,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         if (error) throw error;
         await supabase.from("task_history").insert({ task_id: taskId, user_id: authenticated.user.id, action: "created" });
         currentTaskIdRef.current = taskId;
+        setSavedClientId(clientId);
         setCurrentTaskId(taskId);
         await syncCollaborators(taskId);
         if (!(await commitPendingSubtask(taskId))) return;
@@ -632,6 +639,10 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   // Subtasks
   const addSubtask = async () => {
     if (!newSubtask.trim() || !validStepRequest()) return;
+    if (clientChanged) {
+      toast.message("Salve o cartão para confirmar a mudança de cliente e incluir a nova subtarefa.");
+      return;
+    }
     if (!(currentTaskIdRef.current ?? currentTaskId) && templateDraft) {
       // Novo processo a partir de modelo: a etapa entra no roteiro e só é gravada ao salvar.
       setTemplateDraft({ ...templateDraft, steps: [...templateDraft.steps, { title: newSubtask.trim(), notes: newSubtaskNotes.trim() || null, assigneeId: newSubtaskAssignees[0] ?? null, assigneeIds: newSubtaskAssignees, offsetDays: null }] });
@@ -724,7 +735,6 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     if (failed) toast.error(`Não foi possível salvar a nova ordem: ${failed.message}`);
     void qc.invalidateQueries({ queryKey: ["subtasks"] });
   };
-  const toggleSubExpanded = (id: string) => setSubExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
 
   // Comments
   const addComment = async () => {
@@ -945,6 +955,17 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                 onValueChange={(v) => {
                   const next = v === "none" ? "" : v;
                   if (next !== clientId) {
+                    const assignedDraft = templateDraft?.steps.some((s) => s.assigneeIds?.length);
+                    if (newSubtaskAssignees.length || assignedDraft) {
+                      if (!window.confirm("Trocar de cliente e limpar os responsáveis das subtarefas ainda não salvas? As etapas já salvas serão mantidas.")) return;
+                      setNewSubtaskAssignees([]);
+                      if (assignedDraft && templateDraft) {
+                        setTemplateDraft({
+                          ...templateDraft,
+                          steps: templateDraft.steps.map((s) => ({ ...s, assigneeId: null, assigneeIds: [] })),
+                        });
+                      }
+                    }
                     setClientDocumentRequest(false);
                     setClientPortalVisible(false);
                   }
@@ -1130,6 +1151,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                           label={"Responsáveis da etapa " + (index + 1)}
                           profiles={profiles}
                           clientId={clientId}
+                          clientName={clientName}
                           value={step.assigneeIds ?? []}
                           onChange={(ids) => setTemplateDraft({
                             ...templateDraft,
@@ -1153,7 +1175,6 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   const dueStr = s.due_date ? format(new Date(s.due_date), "yyyy-MM-dd") : "";
                   const historyOpen = subDueOpen[s.id];
                   const history = subDueChanges[s.id] ?? [];
-                  const expanded = subExpanded[s.id];
 
                   const assignees = subtaskAssigneeIds(s).map((id) => {
                     const person = profiles?.find((profile) => profile.id === id);
@@ -1198,26 +1219,34 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                             textClassName="text-xs leading-snug"
                           />
                         </div>
-                        {assignees.length > 0 && (
-                          <span title={assignees.join(", ")} className="mt-0.5 flex max-w-[32%] shrink-0 gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                            <span className="truncate">{assignees[0]}</span>
-                            {assignees.length > 1 && <span>+{assignees.length - 1}</span>}
-                          </span>
-                        )}
                         <div className="flex shrink-0 items-center opacity-60 transition group-hover/sub:opacity-100 focus-within:opacity-100">
                           {!s.notes && notesEditingId !== s.id && (
                             <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setNotesEditingId(s.id)} title="Adicionar descrição" aria-label="Adicionar descrição"><AlignLeft className="h-3.5 w-3.5" /></Button>
                           )}
                           <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => startEditSubtaskTitle(s)} title="Editar título" aria-label="Editar título"><Pencil className="h-3.5 w-3.5" /></Button>
-                          {!s.document_individual && <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => toggleSubExpanded(s.id)} title="Responsáveis da etapa" aria-label="Responsáveis da etapa">
-                            {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                          </Button>}
                           {canDeleteSubtask(s) && (
                             <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => deleteSubtask(s.id)} title="Remover" aria-label="Remover subtarefa"><X className="h-3.5 w-3.5" /></Button>
                           )}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-2 pl-[3.25rem]">
+                        {individual || s.document_individual ? (
+                          <span className="break-words text-xs font-medium text-primary">
+                            {individual ? "Atribuída a você" : assignees.join(", ") || "Pedido individual"}
+                          </span>
+                        ) : clientChanged ? (
+                          <span className="text-xs text-muted-foreground">Salve o novo cliente para editar os responsáveis desta etapa.</span>
+                        ) : (
+                          <SubtaskAssigneePicker
+                            inline
+                            label={"Responsáveis de " + s.title}
+                            profiles={profiles}
+                            clientId={clientId}
+                            clientName={clientName}
+                            value={subtaskAssigneeIds(s)}
+                            onChange={(ids) => updateSubtaskAssignees(s, ids)}
+                          />
+                        )}
                         <Label className="text-[10px] text-muted-foreground">Prazo</Label>
                         <Input
                           type="date"
@@ -1262,20 +1291,6 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                           ))}
                         </div>
                       )}
-                      {expanded && (
-                        <div className="ml-[3.25rem] space-y-2 border-l pl-3">
-                          <div className="space-y-1">
-                            <Label className="text-[10px] text-muted-foreground">Responsáveis da etapa</Label>
-                            <SubtaskAssigneePicker
-                              label={"Responsáveis de " + s.title}
-                              profiles={profiles}
-                              clientId={task ? task.client_id : clientId}
-                              value={subtaskAssigneeIds(s)}
-                              onChange={(ids) => updateSubtaskAssignees(s, ids)}
-                            />
-                          </div>
-                        </div>
-                      )}
                     </div>
                   );
                 }}
@@ -1287,6 +1302,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                     label="Responsáveis da nova subtarefa"
                     profiles={profiles}
                     clientId={clientId}
+                    clientName={clientName}
                     value={newSubtaskAssignees}
                     onChange={setNewSubtaskAssignees}
                     className="w-48 max-w-full"
@@ -1313,7 +1329,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                       value={newStepRequest} onChange={(event) => setNewStepRequest(event.target.value)} />}
                   </div>
                 )}
-                <p className="text-[11px] text-muted-foreground">Use + para adicionar a subtarefa. Depois, clique em Anexar arquivos na própria etapa. A seta abre os responsáveis.</p>
+                <p className="text-[11px] text-muted-foreground">Use + para adicionar a subtarefa. Clique nos nomes para alterar os responsáveis ou em Anexar arquivos para incluir documentos.</p>
 
               </TabsContent>
 
@@ -1380,9 +1396,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   <IndividualDocumentRequest
                     key={clientId}
                     clientId={clientId}
-                    clientName={clients?.find((c) => c.id === clientId)?.name}
+                    clientName={clientName}
                     profiles={profiles}
-                    blocked={task && task.client_id !== clientId && clientId
+                    blocked={clientChanged && clientId
                       ? "Salve a mudança de cliente e abra o cartão novamente."
                       : status === "done" || task?.completed_at
                         ? "Reabra a tarefa para solicitar documentos."

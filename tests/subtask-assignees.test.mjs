@@ -11,13 +11,40 @@ async function sourceModule(path, start) {
   return import("data:text/javascript;base64," + Buffer.from(code).toString("base64"));
 }
 
-const { subtaskAssigneeIds, indexSubtaskAssignees, newSubtaskAssignment } = await sourceModule(
+const { subtaskAssigneeIds, indexSubtaskAssignees, newSubtaskAssignment, subtaskAssigneeOptions } = await sourceModule(
   "../src/lib/subtask-assignees.ts",
 );
 const { applyTaskFilters } = await sourceModule(
   "../src/components/TaskFilters.tsx",
   "export function applyTaskFilters",
 );
+
+test("responsáveis individuais da empresa vêm primeiro, sem misturar outra empresa ou o portal", () => {
+  const profiles = [
+    { id: "equipe", full_name: "Admin" },
+    { id: "outra", full_name: "Outra empresa" },
+    { id: "b", full_name: "Bruno" },
+    { id: "a", full_name: "Ângela" },
+  ];
+  const ids = ["equipe", "a", "b", "a", "portal"];
+  const personal = ["a", "b", "outra", "portal"];
+  const options = subtaskAssigneeOptions(profiles, ids, personal, ["b"], "");
+  assert.deepEqual(options.map((p) => [p.name, p.individual]), [
+    ["Ângela", true], ["Bruno", true], ["Admin", false],
+  ]);
+  assert.deepEqual(subtaskAssigneeOptions(profiles, ids, personal, [], " ANG ").map((p) => p.id), ["a"]);
+  assert.deepEqual(subtaskAssigneeOptions(profiles, ["equipe"], [], [], "").map((p) => p.id), ["equipe"]);
+});
+
+test("atualiza os nomes quando um novo acesso é cadastrado e impede reatribuir acesso revogado", () => {
+  const before = [{ id: "a", full_name: "Ana" }];
+  const after = [...before, { id: "b", full_name: "Bruno" }];
+  assert.deepEqual(subtaskAssigneeOptions(before, ["a", "b"], ["a","b"], [], "").map((p) => p.id), ["a"]);
+  const result = subtaskAssigneeOptions(after, ["b"], ["a", "b"], ["a"], "");
+  assert.deepEqual(result.map((p) => [p.name, p.allowed, p.individual]), [
+    ["Bruno", true, true], ["Ana", false, false],
+  ]);
+});
 
 test("etapas antigas mantêm o primeiro responsável até uma seleção explícita", () => {
   assert.deepEqual(subtaskAssigneeIds({ assignee_id: "ana" }), ["ana"]);
