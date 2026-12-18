@@ -1,5 +1,6 @@
+import { SubtaskDocuments, type StepRequest } from "@/components/SubtaskDocuments";
 import { SubtaskAssigneePicker } from "@/components/SubtaskAssigneePicker";
-import { subtaskAssigneeIds } from "@/lib/subtask-assignees";
+import { newSubtaskAssignment, subtaskAssigneeIds } from "@/lib/subtask-assignees";
 import { saveSubtaskAssignees } from "@/lib/save-subtask-assignees";
 import { createTaskUploadLock, uploadTaskAttachment, uploadTaskAttachmentBatch } from "@/lib/task-attachments";
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
@@ -59,6 +60,7 @@ import { CommentAttachments } from "@/components/CommentAttachments";
 import { SortableSubtaskList, SubtaskDragHandle, SubtaskNotesInline } from "@/components/SortableSubtaskList";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
+import { individualProcesses } from "@/lib/process-client-access";
 import type { Client, KanbanColumn, Profile, Task, TaskCollaborator, TaskStatus, TaskTag } from "@/hooks/use-data";
 import { useBoardPreferences, type CardField } from "@/hooks/use-board-preferences";
 import { InterruptionsBlock } from "@/components/InterruptionsBlock";
@@ -75,7 +77,7 @@ interface Attachment {
   created_at: string;
 }
 
-interface Subtask {
+interface Subtask extends StepRequest {
   id: string;
   task_id: string;
   title: string;
@@ -167,7 +169,8 @@ export function TaskCard({
   minimal = false,
 }: Props) {
   const qc = useQueryClient();
-  const { user, isAdmin, taskClientIds } = useAuth();
+  const { user, isAdmin, taskClientIds, permissions } = useAuth();
+  const individual = individualProcesses(taskClientIds, permissions);
   const fileRef = useRef<HTMLInputElement>(null);
   const descTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -594,7 +597,8 @@ export function TaskCard({
     const siblings = subtasks.filter((s) => (s.comment_id ?? null) === commentId);
     const { data, error } = await supabase
       .from("subtasks")
-      .insert({ task_id: task.id, title, position: siblings.length, comment_id: commentId, due_date: dueOverride ?? null })
+      .insert({ task_id: task.id, title, position: siblings.length, comment_id: commentId, due_date: dueOverride ?? null,
+        ...(individual && user ? newSubtaskAssignment([user.id]) : {}) })
       .select("*")
       .single();
     if (error) { toast.error(error.message); return; }
@@ -1104,7 +1108,7 @@ export function TaskCard({
 
         {/* Subtasks — collapsible com título editável */}
         {isVisible("subtasks") ? (() => {
-        const rootSubs = subtasks.filter((s) => !s.comment_id).sort((a, b) => a.position - b.position);
+        const rootSubs = subtasks.filter((s) => individual || !s.comment_id).sort((a, b) => a.position - b.position);
         return (
         <div style={{ order: orderOf("subtasks") }}>
         {(rootSubs.length > 0 || addingSubtask) ? (
@@ -1261,15 +1265,23 @@ export function TaskCard({
                         onApply={(iso) => void updateSubtaskDue(s, iso)}
                         onClear={() => void updateSubtaskDue(s, "")}
                       />
-                      <SubtaskAssigneePicker
+                      {s.document_individual ? (
+                        <span className="rounded bg-primary/10 px-1 text-[11px] text-primary">
+                          {individual ? "Pedido individual" : profiles.find((p) => p.id === s.assignee_id)?.full_name ?? "Individual"}
+                        </span>
+                      ) : <SubtaskAssigneePicker
                         compact
                         label={"Responsáveis de " + s.title}
                         profiles={profiles}
                         clientId={task.client_id}
                         value={subtaskAssigneeIds(s)}
                         onChange={(ids) => updateSubtaskAssignees(s, ids)}
-                      />
-
+                      />}
+                    </div>
+                    <div className="mt-1 pl-[34px]">
+                      <SubtaskDocuments compact taskId={task.id} step={s} profiles={profiles}
+                        onRequest={(request) => setSubtasks((current) =>
+                          current.map((item) => item.id === s.id ? { ...item, ...request } : item))} />
                     </div>
                   </div>
                   );
@@ -1430,7 +1442,7 @@ export function TaskCard({
         ) : null}
 
         <Collapsible
-          open={collaboratorsOpen}
+          open={!individual && collaboratorsOpen}
           onOpenChange={setCollaboratorsOpen}
           className="rounded-md border"
           style={{ order: orderOf("priority") + 1 }}
@@ -1438,6 +1450,7 @@ export function TaskCard({
           <CollapsibleTrigger asChild>
             <button
               type="button"
+              disabled={individual}
               onPointerDown={stop}
               className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs text-muted-foreground hover:bg-muted/60"
             >
@@ -1568,7 +1581,7 @@ export function TaskCard({
             label={assignee ? (assignee.full_name || assignee.email || "Sem nome") : "Adicionar responsável"}
             render={(close) => (
               <PopoverField label="Responsável">
-                <Select value={task.assignee_id ?? "none"} onValueChange={(v) => { void update({ assignee_id: v === "none" ? null : v }); close(); }}>
+                <Select disabled={individual} value={task.assignee_id ?? "none"} onValueChange={(v) => { void update({ assignee_id: v === "none" ? null : v }); close(); }}>
                   <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="none">Sem responsável</SelectItem>
@@ -1623,7 +1636,7 @@ export function TaskCard({
             </button>
           ) : null}
 
-          {subtasks.filter((s) => !s.comment_id).length === 0 && !addingSubtask ? (
+          {subtasks.filter((s) => individual || !s.comment_id).length === 0 && !addingSubtask ? (
             <button
               type="button"
               onPointerDown={stop}

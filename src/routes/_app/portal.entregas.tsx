@@ -424,7 +424,7 @@ function RequestDialog({
                 {task.is_demo
                   ? "Solicitação de demonstração. Não gera aviso para a equipe."
                   : isClient
-                    ? "Anexe seus documentos e clique em Concluir envio para avisar a equipe Jacoby."
+                    ? "A Jacoby recebe um aviso ao anexar o documento. Depois do último arquivo, clique em Concluir envio para confirmar a entrega."
                     : "Os arquivos anexados aqui ficam disponíveis para o cliente."}
               </p>
               <input

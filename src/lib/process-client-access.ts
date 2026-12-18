@@ -21,6 +21,11 @@ export function onlyProcesses(permissions: string[]) {
   );
 }
 
+// Mirrors public.individual_process_access(). Admin and portal roles have no scoped IDs.
+export function individualProcesses(ids: ProcessClientIds, permissions: string[] = []) {
+  return ids?.length === 1 && onlyProcesses(permissions);
+}
+
 export function clientSearchText(text: string) {
   return text
     .normalize("NFD")

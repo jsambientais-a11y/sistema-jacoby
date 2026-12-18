@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Users } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/use-auth";
+import { individualProcesses } from "@/lib/process-client-access";
 import type { Profile } from "@/hooks/use-data";
 import { supabase } from "@/integrations/supabase/client";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
@@ -35,7 +36,8 @@ export function SubtaskAssigneePicker({
   compact,
   className,
 }: Props) {
-  const { user } = useAuth();
+  const { user, taskClientIds, permissions } = useAuth();
+  const individual = individualProcesses(taskClientIds, permissions);
   const [open, setOpen] = useState(false);
   const [initial, setInitial] = useState<string[]>([]);
   const [selection, setSelection] = useState<string[]>([]);
@@ -43,7 +45,7 @@ export function SubtaskAssigneePicker({
   const [saving, setSaving] = useState(false);
   const eligible = useQuery({
     queryKey: ["eligible-subtask-assignees", user?.id, clientId || null],
-    enabled: open,
+    enabled: open && !individual,
     retry: false,
     queryFn: async () => {
       const { data, error } = await supabase.rpc("eligible_subtask_assignees", {
@@ -56,6 +58,14 @@ export function SubtaskAssigneePicker({
       return data ?? [];
     },
   });
+  if (individual) {
+    return (
+      <span className={cn("text-xs text-muted-foreground", className)}
+        title="A equipe Jacoby gerencia os responsáveis desta etapa.">
+        {value.length > 1 ? "Você e outros responsáveis" : "Você"}
+      </span>
+    );
+  }
   const name = (id: string) => {
     const person = profiles.find((p) => p.id === id);
     return person?.full_name || person?.email || "Acesso indisponível";

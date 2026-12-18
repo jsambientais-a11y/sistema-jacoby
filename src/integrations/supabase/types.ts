@@ -624,6 +624,7 @@ export type Database = {
       }
       subtask_attachments: {
         Row: {
+          request_id: string | null
           created_at: string
           file_name: string
           id: string
@@ -635,6 +636,7 @@ export type Database = {
           uploaded_by: string | null
         }
         Insert: {
+          request_id?: string | null
           created_at?: string
           file_name: string
           id?: string
@@ -646,6 +648,7 @@ export type Database = {
           uploaded_by?: string | null
         }
         Update: {
+          request_id?: string | null
           created_at?: string
           file_name?: string
           id?: string
@@ -717,6 +720,10 @@ export type Database = {
           assignee_ids: string[] | null
           comment_id: string | null
           completed_at: string | null
+          document_individual: boolean
+          document_request: string | null
+          document_request_id: string | null
+          document_requested_by: string | null
           created_at: string
           done: boolean
           due_date: string | null
@@ -731,6 +738,10 @@ export type Database = {
           assignee_ids?: string[] | null
           comment_id?: string | null
           completed_at?: string | null
+          document_individual?: boolean
+          document_request?: string | null
+          document_request_id?: string | null
+          document_requested_by?: string | null
           created_at?: string
           done?: boolean
           due_date?: string | null
@@ -745,6 +756,10 @@ export type Database = {
           assignee_ids?: string[] | null
           comment_id?: string | null
           completed_at?: string | null
+          document_individual?: boolean
+          document_request?: string | null
+          document_request_id?: string | null
+          document_requested_by?: string | null
           created_at?: string
           done?: boolean
           due_date?: string | null
@@ -1177,6 +1192,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      individual_document_recipients: {
+        Args: { _client_id: string }
+        Returns: string[]
+      }
       eligible_subtask_assignees: {
         Args: { _client_id: string | null }
         Returns: string[]

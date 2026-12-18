@@ -1,4 +1,5 @@
-import { indexSubtaskAssignees } from "@/lib/subtask-assignees";
+import { indexSubtaskAssignees, newSubtaskAssignment } from "@/lib/subtask-assignees";
+import { individualProcesses } from "@/lib/process-client-access";
 /**
  * Gestão de Processos: Kanban, filtros, ordenação, arrastar/soltar e conclusão de tarefas.
  * Mantenha alterações de banco no hook de dados/migrations; esta tela orquestra a interface.
@@ -356,7 +357,7 @@ function SortableColumn({
 
 function KanbanPage() {
   const qc = useQueryClient();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, taskClientIds, permissions } = useAuth();
   const { data: tasks = [] } = useTasks();
   const { data: rawColumns = [] } = useColumns();
   const { data: userColOrder = [] } = useUserColumnOrder();
@@ -942,6 +943,7 @@ function KanbanPage() {
 
   const duplicateTask = async (task: Task, dueDate: string) => {
     if (!user || !dueDate) return;
+    const personal = individualProcesses(taskClientIds, permissions);
     setDuplicatingTask(true);
     try {
       // 1. Criar nova tarefa
@@ -956,7 +958,8 @@ function KanbanPage() {
         priority: task.priority,
         column_id: task.column_id,
         client_id: task.client_id,
-        assignee_id: task.assignee_id,
+        assignee_id: personal ? user.id : task.assignee_id,
+        project_email_ready: false,
         due_date: new Date(`${dueDate}T12:00:00`).toISOString(),
         color: task.color,
         completed_at: null,
@@ -966,19 +969,22 @@ function KanbanPage() {
       if (taskError) throw taskError;
 
       // 2. Copiar subtarefas
-      const { data: subs } = await supabase
+      const { data: subs, error: readStepsError } = await supabase
         .from("subtasks")
         .select("title, done, position")
         .eq("task_id", task.id);
+      if (readStepsError) throw readStepsError;
       if (subs && subs.length > 0) {
-        await supabase.from("subtasks").insert(
+        const { error: copyError } = await supabase.from("subtasks").insert(
           subs.map((s: { title: string; done: boolean; position: number }) => ({
             task_id: newTaskId,
+            ...(personal ? newSubtaskAssignment([user.id]) : {}),
             title: s.title,
             done: s.done,
             position: s.position,
           })),
         );
+        if (copyError) throw copyError;
       }
 
       // 3. Copiar comentários
@@ -1046,6 +1052,9 @@ function KanbanPage() {
         }
       }
 
+      const { error: readyError } = await supabase.from("tasks").update({ project_email_ready: true })
+        .eq("id", newTaskId).select("id").single();
+      if (readyError) throw readyError;
       qc.invalidateQueries({ queryKey: ["tasks"] });
       setDuplicateTaskTarget(null);
       setDuplicateDueDate("");

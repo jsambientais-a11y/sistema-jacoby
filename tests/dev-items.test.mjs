@@ -399,7 +399,8 @@ test("fluxos de tarefa mantêm cancelamento do seletor sem upload e aviso aponta
   for (const component of ["TaskDialog", "TaskCard"]) {
     const file = readFileSync(new URL(`../src/components/${component}.tsx`, import.meta.url), "utf8");
     const pickers = [...file.matchAll(/<input\b[^>]*type="file"[\s\S]*?void uploadFiles\(files(?:, s)?\);/g)];
-    assert.equal(pickers.length, component === "TaskDialog" ? 2 : 1);
+    assert.equal(pickers.length, 1);
+    assert.match(file, /<SubtaskDocuments\b/);
     assert.match(file, /if \(![^\n]*files.length\) return;/);
     for (const [picker] of pickers) {
       assert.match(picker, /\bmultiple\b/);
@@ -407,6 +408,10 @@ test("fluxos de tarefa mantêm cancelamento do seletor sem upload e aviso aponta
       assert.match(picker, /e.currentTarget.value = ""/);
     }
   }
+  const stepPicker = readFileSync(new URL("../src/components/SubtaskDocuments.tsx", import.meta.url), "utf8");
+  assert.match(stepPicker, /type="file"\s+multiple/);
+  assert.match(stepPicker, /event.currentTarget.value = ""/);
+  assert.match(stepPicker, /if \(!selected.length \|\| !user/);
   assert.match(
     source,
     /\.\.\.buildPayload\(\),[\s\S]*?client_portal_visible: false,[\s\S]*?client_document_request: false/,
@@ -444,4 +449,17 @@ test("cadastrar BM é acesso billing, distinto de anexar em finalizado; cliente 
     source,
     /<Button allowReadOnly type="button" variant="outline" size="sm" onClick=\{startNewBulletin\}/,
   );
+});
+
+test("apenas o envio em resposta associa o arquivo ao pedido da etapa", async () => {
+  const { client, calls } = attachmentClient();
+  const payload = { client, taskId: "task", userId: "A", file: png(), requestId: "pedido", fileId:"doc" };
+  await assert.rejects(() => uploadTaskAttachment(payload), /precisa de uma subtarefa/);
+  assert.equal(calls.length, 0);
+  const reply = await uploadTaskAttachment({ ...payload, subtaskId: "step" });
+  assert.equal(reply.request_id, "pedido");
+  assert.equal(reply.subtask_id, "step");
+  assert.equal(reply.task_id, "task");
+  const reference = await uploadTaskAttachment({ ...payload, subtaskId: "step", requestId:undefined });
+  assert.equal(reference.request_id, undefined);
 });

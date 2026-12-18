@@ -1,4 +1,5 @@
 begin;
+update project_mail.settings set delivery_mode='assignee';
 do $$
 declare
   a uuid := pg_temp.uid(1);

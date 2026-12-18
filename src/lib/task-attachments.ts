@@ -63,6 +63,7 @@ export async function uploadTaskAttachment({
   taskId,
   userId,
   subtaskId,
+  requestId,
   fileId = crypto.randomUUID(),
 }: {
   client: unknown;
@@ -70,9 +71,11 @@ export async function uploadTaskAttachment({
   taskId: string;
   userId: string;
   subtaskId?: string;
+  requestId?: string;
   fileId?: string;
 }) {
   validateTaskAttachment(file);
+  if (requestId && !subtaskId) throw new Error("A resposta precisa de uma subtarefa.");
   const connection = client as AttachmentClient;
   const path = taskAttachmentPath(taskId, file.name, fileId, subtaskId);
   const bucket = connection.storage.from(TASK_ATTACHMENT_BUCKET);
@@ -87,6 +90,7 @@ export async function uploadTaskAttachment({
     .insert({
       task_id: taskId,
       ...(subtaskId ? { subtask_id: subtaskId } : {}),
+      ...(requestId ? { request_id: requestId } : {}),
       file_name: file.name,
       storage_path: path,
       mime_type: file.type || null,

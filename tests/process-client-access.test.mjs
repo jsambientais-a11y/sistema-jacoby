@@ -179,3 +179,12 @@ test("edição grava permissão e clientes juntos e permite restaurar a particip
     ["scope", "scope"],
   );
 });
+
+test("somente um cliente e permissão exclusiva ativam as etapas individuais", () => {
+  assert.equal(rules.individualProcesses([a], ["tasks"]), true);
+  assert.equal(rules.individualProcesses([a], ["tasks","billing_lock_finalized"]), true);
+  assert.equal(rules.individualProcesses([a], ["tasks","clients"]), false);
+  assert.equal(rules.individualProcesses([a,b], ["tasks"]), false);
+  assert.equal(rules.individualProcesses(null, ["tasks"]), false);
+  assert.equal(rules.individualProcesses([], ["tasks"]), false);
+});

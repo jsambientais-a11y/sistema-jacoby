@@ -27,6 +27,7 @@ import { toast } from "sonner";
 export const Route = createFileRoute("/_app/tasks/list")({
   component: ListPage,
   validateSearch: (s: Record<string, unknown>) => ({
+    ...(typeof s.step === "string" ? { step: s.step } : {}),
     task: typeof s.task === "string" ? s.task : undefined,
     mine: s.mine === "1" || s.mine === true || s.mine === "true" ? true : undefined,
   }),
@@ -46,6 +47,7 @@ function ListPage() {
   const [filters, setFilters] = useState<TaskFilterValue>(() =>
     search.mine ? { scope: "mine" } : {},
   );
+  const [focusStepId, setFocusStepId] = useState<string>();
   const [open, setOpen] = useState(false);
   const [edit, setEdit] = useState<Task | null>(null);
   const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(new Set());
@@ -56,14 +58,15 @@ function ListPage() {
     const t = tasks.find((x) => x.id === search.task);
     if (t) {
       setEdit(t);
+      setFocusStepId(search.step);
       setOpen(true);
       navigate({
         to: "/tasks/list",
-        search: (p: any) => ({ ...p, task: undefined }),
+        search: (p: any) => ({ ...p, task: undefined, step: undefined }),
         replace: true,
       });
     }
-  }, [search.task, tasks, navigate]);
+  }, [search.task, search.step, tasks, navigate]);
 
   const subtaskAssigneeTaskIdsByUser = useMemo(
     () => indexSubtaskAssignees(subtasks),
@@ -345,7 +348,7 @@ function ListPage() {
           </tbody>
         </table>
       </div>
-      <TaskDialog open={open} onOpenChange={setOpen} task={edit} />
+      <TaskDialog open={open} focusStepId={focusStepId} onOpenChange={(next) => { setOpen(next); if (!next) setFocusStepId(undefined); }} task={edit} />
     </div>
   );
 }

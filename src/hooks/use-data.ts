@@ -1,6 +1,6 @@
 ﻿import { useEffect, useMemo } from "react";
 import { useAuth } from "@/hooks/use-auth";
-import { permitsProcessClient } from "@/lib/process-client-access";
+import { individualProcesses, permitsProcessClient } from "@/lib/process-client-access";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -152,12 +152,14 @@ export function useClientInvoices() {
 
 
 export function useTasks(refetchInterval: number | false = false) {
-  const { taskClientIds } = useAuth();
+  const { taskClientIds, permissions } = useAuth();
+  // Reassignment can remove access to a row, so a realtime event may never reach this login.
+  const refresh = refetchInterval || (individualProcesses(taskClientIds, permissions) ? 30000 : false);
   return useQuery<Task[]>({
     queryKey: ["tasks"],
     select: (rows) => taskClientIds ? rows.filter((t) => permitsProcessClient(taskClientIds, t.client_id)) : rows,
-    refetchInterval,
-    ...(refetchInterval ? { refetchOnMount: "always" as const } : {}),
+    refetchInterval: refresh,
+    ...(refresh ? { refetchOnMount: "always" as const } : {}),
     queryFn: async () => {
       // Soft-delete strategy: deleted tasks stay in the database, but normal screens hide them.
       const { data, error } = await supabase
@@ -363,6 +365,7 @@ export interface Subtask {
 }
 export function useSubtasks() {
   const qc = useQueryClient();
+  const { taskClientIds, permissions } = useAuth();
 
   useEffect(() => {
     // Realtime updates keep task/subtask counters fresh across browser tabs and team members.
@@ -385,6 +388,7 @@ export function useSubtasks() {
 
   return useQuery<Subtask[]>({
     queryKey: ["subtasks"],
+    refetchInterval: individualProcesses(taskClientIds, permissions) ? 30000 : false,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("subtasks")

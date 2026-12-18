@@ -2,17 +2,18 @@ import { useState } from "react";
 import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
-import { clientSearchText, type ProcessClientIds } from "@/lib/process-client-access";
+import { clientSearchText, individualProcesses, type ProcessClientIds } from "@/lib/process-client-access";
 
 type Props = {
   clients: { id: string; name: string; cnpj?: string | null }[];
   ids: ProcessClientIds;
+  permissions: string[];
   onChange: (next: ProcessClientIds) => void;
   loading: boolean;
   error: boolean;
 };
 
-export function ProcessClientAccess({ clients, ids, onChange, loading, error }: Props) {
+export function ProcessClientAccess({ clients, ids, permissions, onChange, loading, error }: Props) {
   const [search, setSearch] = useState("");
   const term = clientSearchText(search);
   const visible = clients.filter(
@@ -53,8 +54,9 @@ export function ProcessClientAccess({ clients, ids, onChange, loading, error }: 
         <span>
           Somente clientes selecionados
           <span className="block text-xs text-muted-foreground">
-            Pode ver, criar e gerenciar todos os processos desses clientes. Os demais ficam ocultos,
-            inclusive os sem cliente.
+            {individualProcesses(ids, permissions)
+              ? "Acesso individual. Vê os cartões de que participa e apenas as subtarefas atribuídas a este acesso. Os avisos são individuais."
+              : "Com mais de um cliente ou outras áreas liberadas, o acesso inclui todos os processos dos clientes selecionados."}
           </span>
         </span>
       </label>

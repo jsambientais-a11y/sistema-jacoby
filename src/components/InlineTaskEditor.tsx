@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { useAuth } from "@/hooks/use-auth";
+import { individualProcesses } from "@/lib/process-client-access";
 import type { Client, KanbanColumn, Profile, Task, TaskTag } from "@/hooks/use-data";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -57,7 +58,8 @@ export function InlineTaskEditor({
   dragHandleProps,
 }: Props) {
   const qc = useQueryClient();
-  const { user, isAdmin, taskClientIds } = useAuth();
+  const { user, isAdmin, taskClientIds, permissions } = useAuth();
+  const individual = individualProcesses(taskClientIds, permissions);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState({
     title: task.title,
@@ -446,7 +448,7 @@ export function InlineTaskEditor({
 
             <div>
               <Label className="text-[10px] text-muted-foreground">Responsável</Label>
-              <Select value={form.assignee_id} onValueChange={(value) => setForm({ ...form, assignee_id: value })}>
+              <Select disabled={individual} value={form.assignee_id} onValueChange={(value) => setForm({ ...form, assignee_id: value })}>
                 <SelectTrigger className={selectTriggerClass}>
                   <SelectValue />
                 </SelectTrigger>

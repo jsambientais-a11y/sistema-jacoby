@@ -1,3 +1,5 @@
+import { SubtaskDocuments, type StepRequest } from "@/components/SubtaskDocuments";
+import { IndividualDocumentRequest, type IndividualRequest } from "@/components/IndividualDocumentRequest";
 import { SubtaskAssigneePicker } from "@/components/SubtaskAssigneePicker";
 import { newSubtaskAssignment, subtaskAssigneeIds } from "@/lib/subtask-assignees";
 import { saveSubtaskAssignees } from "@/lib/save-subtask-assignees";
@@ -22,6 +24,7 @@ import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
 import { insertTaskDraft, missingProjectEmailColumn } from "@/lib/project-email-compat";
 import { isStaticPreview, useAuth } from "@/hooks/use-auth";
+import { individualProcesses } from "@/lib/process-client-access";
 import { useTaskClients, useColumns, useTaskProfiles, type Task } from "@/hooks/use-data";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -29,7 +32,6 @@ import { Trash2, Paperclip, Send, Download, ExternalLink, X, Plus, Link2, Chevro
 import { format } from "date-fns";
 import { AttachmentPreviewDialog } from "@/components/AttachmentPreviewDialog";
 import { collaboratorChanges } from "@/lib/task-notifications";
-import { REQUIRED_BILLING_COPY } from "@/lib/billing-email-copy-status";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RichTextEditor, RichTextView } from "@/components/RichTextEditor";
 import { SortableSubtaskList, SubtaskDragHandle, SubtaskNotesInline } from "@/components/SortableSubtaskList";
@@ -44,13 +46,14 @@ interface Props {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   task?: Task | null;
+  focusStepId?: string;
   initialTemplate?: ProcessTemplate | null;
   initialDraft?: ChatGptTaskDraft | null;
   defaultColumnId?: string | null;
 }
 
-interface Subtask { id: string; title: string; done: boolean; position: number; due_date: string | null; assignee_id: string | null; assignee_ids: string[] | null; notes: string | null; }
-interface SubtaskAttachment { id: string; subtask_id: string; file_name: string; storage_path: string; mime_type: string | null; size_bytes: number | null; }
+interface Subtask extends StepRequest { id: string; title: string; done: boolean; position: number; due_date: string | null; assignee_id: string | null; assignee_ids: string[] | null; notes: string | null; }
+
 interface SubtaskDueChange { id: string; subtask_id: string; old_due_date: string | null; new_due_date: string | null; reason: string | null; created_at: string; }
 interface Comment { id: string; title: string | null; body: string; author_id: string; created_at: string; }
 
@@ -61,9 +64,10 @@ const normalizeDueTime = (time: string | null) => time?.slice(0, 5) ?? "";
 interface Attachment { id: string; file_name: string; storage_path: string; mime_type: string | null; size_bytes: number | null; }
 const LINK_MIME = "text/uri-list";
 
-export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialTemplate, initialDraft }: Props) {
+export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialTemplate, initialDraft, focusStepId }: Props) {
   const qc = useQueryClient();
-  const { user, isAdmin, taskClientIds } = useAuth();
+  const { user, isAdmin, taskClientIds, permissions } = useAuth();
+  const individual = individualProcesses(taskClientIds, permissions);
   const { data: cols } = useColumns();
   const { data: clients } = useTaskClients();
   const defaultClient = taskClientIds?.length === 1 ? taskClientIds[0] : "";
@@ -101,6 +105,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     setColumnId(defaultColumnId || cols?.[0]?.id || "");
     setClientId(defaultClient);setDueDate("");setDueTime("");setCollaboratorIds([]);
     setAssigneeId(user?.id || "");
+    setNewSubtask(""); setNewSubtaskNotes(""); setNewStepRequest(null); setNewSubtaskDue("");
     setNewSubtaskAssignees([]);
     setClientPortalVisible(false);setClientDocumentRequest(false);setRecurrenceEnabled(false);
   };
@@ -123,14 +128,20 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
 
 
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
+  const [fileStepId, setFileStepId] = useState<string | null>(null);
+  const fileStep = subtasks.find((step) => step.id === fileStepId);
+  const openRequests = subtasks.filter((s) => !!s.document_request && !s.done);
+  const chooseDestination = !fileStep && (!!fileStepId || (individual && fileStepId == null && openRequests.length > 0));
   const [newSubtask, setNewSubtask] = useState("");
+  const [newStepRequest, setNewStepRequest] = useState<string | null>(null);
+  const [newSubtaskNotes, setNewSubtaskNotes] = useState("");
   const [newSubtaskDue, setNewSubtaskDue] = useState("");
   const [newSubtaskAssignees, setNewSubtaskAssignees] = useState<string[]>([]);
 
   const [subDueChanges, setSubDueChanges] = useState<Record<string, SubtaskDueChange[]>>({});
   const [subDueOpen, setSubDueOpen] = useState<Record<string, boolean>>({});
   const [subExpanded, setSubExpanded] = useState<Record<string, boolean>>({});
-  const [subAttachments, setSubAttachments] = useState<Record<string, SubtaskAttachment[]>>({});
+
   const [editingSubtaskId, setEditingSubtaskId] = useState<string | null>(null);
   const [subtaskTitleDraft, setSubtaskTitleDraft] = useState("");
   const subtaskTitleCancelled = useRef(false);
@@ -160,6 +171,8 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     if (!open) return;
     setTemplateDraft(null);
     if (task) {
+      setSubtasks([]); setComments([]); setAttachments([]); setCollaboratorIds([]);
+      setFileStepId(null);
       setTitle(task.title);
       setDescription(task.description ?? "");
       setStatus(task.status);
@@ -174,7 +187,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       setClientDocumentRequest(!!task.client_document_request);
       currentTaskIdRef.current = task.id;
       setCurrentTaskId(task.id);
-      setNewSubtask("");
+      setNewSubtask(""); setNewSubtaskNotes(""); setNewStepRequest(null);
       setNewSubtaskDue("");
       setNewSubtaskAssignees([]);
       loadRelated(task.id);
@@ -183,8 +196,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       setColumnId(defaultColumnId ?? ""); setClientId(defaultClient); setAssigneeId(user?.id || ""); setCollaboratorIds([]); setDueDate(""); setDueTime(""); setClientPortalVisible(false); setClientDocumentRequest(false);
       currentTaskIdRef.current = null;
       setCurrentTaskId(null);
+      setFileStepId(null);
       setSubtasks([]); setComments([]); setAttachments([]); setNewCommentTitle(""); setNewComment(""); setOpenComments({});
-      setNewSubtask("");
+      setNewSubtask(""); setNewSubtaskNotes(""); setNewStepRequest(null);
       setNewSubtaskDue("");
       setNewSubtaskAssignees([]);
       setRecurrenceEnabled(false);
@@ -202,12 +216,49 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
 
   }, [open, task, defaultColumnId, initialTemplate, initialDraft, defaultClient]);
 
+  // A reassignment can revoke the row itself, so realtime may not deliver
+  // an event. Refresh access and requests without overwriting unsaved text.
+  useEffect(() => {
+    if (!open || !individual || !currentTaskId) return;
+    let cancelled = false;
+    let checking = false;
+    const checkAccess = async () => {
+      if (checking || document.hidden) return;
+      checking = true;
+      try {
+        const { data, error } = await supabase.from("tasks")
+          .select("id,subtasks(id,document_request,document_request_id)")
+          .eq("id", currentTaskId).maybeSingle();
+        if (cancelled || error || currentTaskIdRef.current !== currentTaskId) return;
+        if (!data) {
+          setSubtasks([]);
+          onOpenChange(false);
+          return;
+        }
+        const steps: Array<StepRequest & { id: string }> = data.subtasks ?? [];
+        const visible = new Map(steps.map((step) => [step.id, step]));
+        setSubtasks((rows) => rows.filter((s) => visible.has(s.id))
+          .map((s) => ({ ...s, ...visible.get(s.id) })));
+      } finally {
+        checking = false;
+      }
+    };
+    const timer = window.setInterval(checkAccess, 30000);
+    window.addEventListener("focus", checkAccess);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", checkAccess);
+    };
+  }, [open, individual, currentTaskId, onOpenChange]);
+
   const loadRelated = async (taskId: string) => {
     const [s, c, a] = await Promise.all([
       supabase.from("subtasks").select("*").eq("task_id", taskId).order("position"),
       supabase.from("comments").select("*").eq("task_id", taskId).order("created_at"),
       supabase.from("attachments").select("*").eq("task_id", taskId).order("created_at"),
     ]);
+    if (taskId !== currentTaskIdRef.current) return;
     setSubtasks((s.data ?? []) as Subtask[]);
     setComments((c.data ?? []) as Comment[]);
     setAttachments((a.data ?? []) as Attachment[]);
@@ -221,10 +272,12 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       toast.error(error.message);
       return;
     }
+    if (taskId !== currentTaskIdRef.current) return;
     setCollaboratorIds((data ?? []).map((collaborator: { collaborator_id: string }) => collaborator.collaborator_id));
   };
 
   const syncCollaborators = async (taskId: string) => {
+    if (individual) return;
     const { data: saved, error: loadError } = await (supabase.from("task_collaborators") as any)
       .select("collaborator_id")
       .eq("task_id", taskId);
@@ -273,8 +326,10 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     due_date: deadlineToIso(dueDate),
     due_time: dueDate ? dueTime || null : null,
     completed_at: status === "done" ? new Date().toISOString() : null,
-    client_portal_visible: Boolean(clientId && clientPortalVisible && clientDocumentRequest),
-    client_document_request: Boolean(clientId && clientDocumentRequest),
+    ...(!individual ? {
+      client_portal_visible: Boolean(clientId && clientPortalVisible && clientDocumentRequest),
+      client_document_request: Boolean(clientId && clientDocumentRequest),
+    } : {}),
   });
 
   // React can retain the previous user while Supabase refreshes or clears an
@@ -361,6 +416,29 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     return taskId;
   };
 
+  const createIndividualRequest = async (request: IndividualRequest) => {
+    if (!clientId || individual || !validProcessClient()) return false;
+    const parentId = await ensureTask();
+    if (!parentId) return false;
+    const { data, error } = await supabase.from("subtasks").insert({
+      task_id: parentId,
+      position: subtasks.length,
+      title: request.title,
+      due_date: deadlineToIso(request.due),
+      document_request: request.instructions,
+      document_individual: true,
+      ...newSubtaskAssignment([request.recipient]),
+    }).select("*").single();
+    if (error || !data || currentTaskIdRef.current !== parentId) throw new Error("Falha no pedido individual");
+    setSubtasks((current) => [...current, data as Subtask]);
+    setFileStepId(data.id);
+    void qc.invalidateQueries({queryKey: ["subtasks"]});
+    toast.success(!task || task.project_email_ready === false
+      ? "Pedido no rascunho. Salve a tarefa para concluir."
+      : "Pedido salvo em uma subtarefa individual.");
+    return true;
+  };
+
   const commitPendingSubtask = async (taskId: string): Promise<boolean> => {
     const title = newSubtask.trim();
     if (!title) return true;
@@ -370,9 +448,11 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     const { data, error } = await supabase.from("subtasks").insert({
       task_id: taskId,
       title,
+      notes: newSubtaskNotes.trim() || null,
+      ...(newStepRequest?.trim() && !individual ? { document_request: newStepRequest.trim() } : {}),
       position,
       due_date: deadlineToIso(due),
-      ...newSubtaskAssignment(newSubtaskAssignees),
+      ...newSubtaskAssignment(individual && user ? [user.id] : newSubtaskAssignees),
     }).select("*").single();
 
     if (error) {
@@ -381,7 +461,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     }
 
     setSubtasks((prev) => [...prev, data as Subtask]);
-    setNewSubtask("");
+    setNewSubtask(""); setNewSubtaskNotes(""); setNewStepRequest(null);
     setNewSubtaskDue("");
     setNewSubtaskAssignees([]);
     await Promise.all([
@@ -391,7 +471,15 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     return true;
   };
 
+  function validStepRequest() {
+    if (newStepRequest === null || individual) return true;
+    if (newStepRequest.trim() && newSubtask.trim() && newSubtaskAssignees.length) return true;
+    toast.error("Informe o título, os documentos e pelo menos um responsável da subtarefa.");
+    return false;
+  }
+
   const save = async () => {
+    if (!validStepRequest()) return;
     if (!validProcessClient()) return;
     if (!title.trim()) { toast.error("Título é obrigatório"); return; }
     const authenticated = await getAuthenticatedUser();
@@ -416,13 +504,13 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         const rows = instantiateProcessSteps(templateDraft, taskId, dueDate, true, () => crypto.randomUUID())
           .map((row, index) => ({
             ...row,
-            ...newSubtaskAssignment(templateDraft.steps[index].assigneeIds),
+            ...newSubtaskAssignment(individual && user ? [user.id] : templateDraft.steps[index].assigneeIds),
             due_date: deadlineToIso(templateStepDates[index] || ""),
           }));
         if (newSubtask.trim()) rows.push({
-          id: crypto.randomUUID(), task_id: taskId, title: newSubtask.trim(), notes: null,
+          id: crypto.randomUUID(), task_id: taskId, title: newSubtask.trim(), notes: newSubtaskNotes.trim() || null,
           done: false, position: rows.length, due_date: deadlineToIso(newSubtaskDue),
-          ...newSubtaskAssignment(newSubtaskAssignees),
+          ...newSubtaskAssignment(individual && user ? [user.id] : newSubtaskAssignees),
         });
         const created = await insertDraft(authenticated.client, {
           id: taskId,
@@ -543,12 +631,12 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
 
   // Subtasks
   const addSubtask = async () => {
-    if (!newSubtask.trim()) return;
+    if (!newSubtask.trim() || !validStepRequest()) return;
     if (!(currentTaskIdRef.current ?? currentTaskId) && templateDraft) {
       // Novo processo a partir de modelo: a etapa entra no roteiro e só é gravada ao salvar.
-      setTemplateDraft({ ...templateDraft, steps: [...templateDraft.steps, { title: newSubtask.trim(), notes: null, assigneeId: newSubtaskAssignees[0] ?? null, assigneeIds: newSubtaskAssignees, offsetDays: null }] });
+      setTemplateDraft({ ...templateDraft, steps: [...templateDraft.steps, { title: newSubtask.trim(), notes: newSubtaskNotes.trim() || null, assigneeId: newSubtaskAssignees[0] ?? null, assigneeIds: newSubtaskAssignees, offsetDays: null }] });
       setTemplateStepDates((dates) => [...templateDraft.steps.map((_, i) => dates[i] || ""), newSubtaskDue]);
-      setNewSubtask(""); setNewSubtaskDue(""); setNewSubtaskAssignees([]);
+      setNewSubtask(""); setNewSubtaskNotes(""); setNewStepRequest(null); setNewSubtaskDue(""); setNewSubtaskAssignees([]);
       return;
     }
     const tid = await ensureTask();
@@ -636,30 +724,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     if (failed) toast.error(`Não foi possível salvar a nova ordem: ${failed.message}`);
     void qc.invalidateQueries({ queryKey: ["subtasks"] });
   };
-  const loadSubAttachments = async (subtaskId: string) => {
-    const { data } = await (supabase.from("subtask_attachments") as any)
-      .select("*").eq("subtask_id", subtaskId).order("created_at");
-    setSubAttachments(prev => ({ ...prev, [subtaskId]: (data ?? []) as SubtaskAttachment[] }));
-  };
-  const toggleSubExpanded = async (id: string) => {
-    const willOpen = !subExpanded[id];
-    setSubExpanded(prev => ({ ...prev, [id]: willOpen }));
-    if (willOpen && !subAttachments[id]) await loadSubAttachments(id);
-  };
-  const downloadSubFile = async (att: SubtaskAttachment) => {
-    const { data, error } = await supabase.storage.from("task-attachments").download(att.storage_path);
-    if (error) return toast.error(error.message);
-    const url = URL.createObjectURL(data);
-    const a = document.createElement("a"); a.href = url; a.download = att.file_name;
-    document.body.appendChild(a); a.click(); a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  };
-  const deleteSubFile = async (att: SubtaskAttachment) => {
-    await supabase.storage.from("task-attachments").remove([att.storage_path]);
-    await (supabase.from("subtask_attachments") as any).delete().eq("id", att.id);
-    setSubAttachments(prev => ({ ...prev, [att.subtask_id]: (prev[att.subtask_id] ?? []).filter(x => x.id !== att.id) }));
-  };
-
+  const toggleSubExpanded = (id: string) => setSubExpanded((prev) => ({ ...prev, [id]: !prev[id] }));
 
   // Comments
   const addComment = async () => {
@@ -682,7 +747,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   };
 
   // Attachments
-  const uploadFiles = async (files: File[], subtask?: Subtask) => {
+  const uploadFiles = async (files: File[]) => {
     if (!files.length) return;
     try {
       await attachmentUploadLock.current(async () => {
@@ -702,15 +767,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
               file,
               taskId: tid,
               userId: authenticated.user.id,
-              subtaskId: subtask?.id,
             });
             if (currentTaskIdRef.current !== tid) return;
-            if (subtask)
-              setSubAttachments((prev) => ({
-                ...prev,
-                [subtask.id]: [...(prev[subtask.id] || []), attachment as SubtaskAttachment],
-              }));
-            else setAttachments((prev) => [...prev, attachment as Attachment]);
+            setAttachments((prev) => [...prev, attachment as Attachment]);
           }, toast.error);
           if (uploaded) toast.success(uploaded === 1 ? "Arquivo enviado." : `${uploaded} arquivos enviados.`);
         } finally {
@@ -753,7 +812,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="max-h-[90vh] max-w-3xl overflow-y-auto"
+        className="max-h-[90vh] max-w-3xl grid-cols-1 overflow-y-auto p-3 sm:p-6"
         // Esc durante a edição inline de uma subtarefa só cancela a edição, não fecha o modal.
         onEscapeKeyDown={(event) => { if (editingSubtaskId || notesEditingId || templateNotesEditing) event.preventDefault(); }}
       >
@@ -832,9 +891,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
             </div>
             <div className="space-y-2">
               <Label className="text-xs">Colaboradores</Label>
-              <Popover open={collaboratorPickerOpen} onOpenChange={setCollaboratorPickerOpen}>
+              <Popover open={!individual && collaboratorPickerOpen} onOpenChange={setCollaboratorPickerOpen}>
                 <PopoverTrigger asChild>
-                  <Button variant="outline" className="w-full justify-between font-normal">
+                  <Button disabled={individual} variant="outline" className="w-full justify-between font-normal">
                     <span className="truncate">
                       {collaboratorIds.length === 0
                         ? "Selecionar nomes"
@@ -901,7 +960,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
             </div>
             <div className="space-y-2">
               <Label className="text-xs">Responsável</Label>
-              <Select value={assigneeId || "none"} onValueChange={(v) => setAssigneeId(v === "none" ? "" : v)}>
+              <Select disabled={individual} value={assigneeId || "none"} onValueChange={(v) => setAssigneeId(v === "none" ? "" : v)}>
                 <SelectTrigger><SelectValue placeholder="Ninguém" /></SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">Ninguém</SelectItem>
@@ -911,20 +970,20 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
             </div>
           </div>
 
-          {(!task || task.project_email_ready === false) && !isStaticPreview && (
+          {clientId && !isStaticPreview && (
             <p className="text-xs leading-relaxed text-muted-foreground">
-              {!assigneeId
-                ? "Sem responsável, esta tarefa fica fora dos avisos por e-mail."
-                : (recurrenceEnabled
-                    ? "Com a automação ativa, cada ocorrência gera um aviso ao responsável."
-                    : "Com a automação ativa, o responsável recebe um e-mail ao criar o processo.") +
-                  " Atrasos entram no resumo diário das 8h. Cópia para " + REQUIRED_BILLING_COPY + "."}
+              {individual
+                ? "Você vê as suas etapas. A equipe Jacoby define quem participa do cartão."
+                : "Nos acessos individuais, cada pessoa recebe por e-mail apenas as etapas atribuídas a ela. Sem subtarefas, o aviso vai para os acessos individuais do responsável e dos colaboradores."}
+              {" "}O resumo de atrasos chega às 8h (horário de Brasília).
             </p>
           )}
-
-          {clientId && (
+          {clientId && !individual && (
             <div className="space-y-2 rounded-md border border-primary/20 bg-primary/5 p-3">
               <p className="text-sm font-medium">Solicitação de documento no portal</p>
+              <p className="text-xs text-muted-foreground">
+                Para pedir um documento a um único acesso de Gestão de Processos, use Arquivos → Solicitar documento.
+              </p>
               {task?.client_document_submitted_at && task.client_id === clientId && (
                 <p className="rounded-md border border-primary/20 bg-background p-2 text-sm font-medium text-primary">
                   Cliente concluiu o envio em{" "}
@@ -953,8 +1012,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
               </label>
               <p className="text-xs text-muted-foreground">
                 O cliente recebe um aviso no portal e vê o título, a descrição, o prazo e os
-                arquivos. Ao concluir o envio, ele avisa a Juliana pelo sistema. A tarefa continua
-                aberta para conferência.
+                arquivos. A Juliana recebe um aviso no sino assim que o cliente anexa um documento.
+                Quando o cliente confirma o envio, o aviso é substituído pela confirmação e a tarefa
+                continua aberta para conferência.
               </p>
             </div>
           )}
@@ -1031,11 +1091,11 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
 
           {(
 
-            <Tabs defaultValue={task?.client_document_submitted_at ? "files" : "subtasks"}>
-              <TabsList>
+            <Tabs defaultValue={!focusStepId && task?.client_document_submitted_at ? "files" : "subtasks"}>
+              <TabsList className="h-auto max-w-full flex-wrap max-sm:[&>button]:px-2 max-sm:[&>button]:text-xs">
                 <TabsTrigger value="subtasks">Subtarefas ({!currentTaskId && templateDraft ? templateDraft.steps.length : subtasks.length})</TabsTrigger>
                 <TabsTrigger value="comments">Comentários ({comments.length})</TabsTrigger>
-                <TabsTrigger value="files">Arquivos ({attachments.length})</TabsTrigger>
+                <TabsTrigger value="files">Arquivos{attachments.length ? " (" + attachments.length + ")" : ""}</TabsTrigger>
               </TabsList>
               <TabsContent value="subtasks" className="space-y-2">
                 {!currentTaskId && templateDraft && <>
@@ -1094,7 +1154,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   const historyOpen = subDueOpen[s.id];
                   const history = subDueChanges[s.id] ?? [];
                   const expanded = subExpanded[s.id];
-                  const files = subAttachments[s.id] ?? [];
+
                   const assignees = subtaskAssigneeIds(s).map((id) => {
                     const person = profiles?.find((profile) => profile.id === id);
                     return person?.full_name || person?.email || "Acesso indisponível";
@@ -1149,9 +1209,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                             <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setNotesEditingId(s.id)} title="Adicionar descrição" aria-label="Adicionar descrição"><AlignLeft className="h-3.5 w-3.5" /></Button>
                           )}
                           <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => startEditSubtaskTitle(s)} title="Editar título" aria-label="Editar título"><Pencil className="h-3.5 w-3.5" /></Button>
-                          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => toggleSubExpanded(s.id)} title="Responsáveis e arquivos" aria-label="Responsáveis e arquivos">
+                          {!s.document_individual && <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => toggleSubExpanded(s.id)} title="Responsáveis da etapa" aria-label="Responsáveis da etapa">
                             {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                          </Button>
+                          </Button>}
                           {canDeleteSubtask(s) && (
                             <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => deleteSubtask(s.id)} title="Remover" aria-label="Remover subtarefa"><X className="h-3.5 w-3.5" /></Button>
                           )}
@@ -1182,6 +1242,11 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                           Alterações
                         </Button>
                       </div>
+                      {currentTaskId && <div className="pl-2 sm:pl-[3.25rem]">
+                        <SubtaskDocuments focus={focusStepId === s.id} taskId={currentTaskId} step={s} profiles={profiles}
+                        onRequest={(request) => setSubtasks((current) =>
+                          current.map((item) => item.id === s.id ? { ...item, ...request } : item))} />
+                      </div>}
                       {historyOpen && (
                         <div className="ml-[3.25rem] space-y-1 border-l pl-2">
                           {history.length === 0 ? (
@@ -1209,31 +1274,6 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                               onChange={(ids) => updateSubtaskAssignees(s, ids)}
                             />
                           </div>
-                          <div className="space-y-1">
-                            <Label className="text-[10px] text-muted-foreground">Arquivos</Label>
-                            {files.map(a => (
-                              <div key={a.id} className="flex items-center gap-2 rounded border bg-background px-2 py-1 text-xs">
-                                <Paperclip className="h-3 w-3 text-muted-foreground" />
-                                <span className="flex-1 truncate">{a.file_name}</span>
-                                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => downloadSubFile(a)}><Download className="h-3 w-3" /></Button>
-                                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => deleteSubFile(a)}><X className="h-3 w-3" /></Button>
-                              </div>
-                            ))}
-                            <label className="flex cursor-pointer items-center justify-center gap-2 rounded border border-dashed py-1.5 text-[11px] text-muted-foreground hover:bg-muted/40">
-                              <Paperclip className="h-3 w-3" /> {attachmentUploading ? "Enviando…" : "Anexar arquivos"}
-                              <input
-                                type="file"
-                                multiple
-                                disabled={attachmentUploading}
-                                className="hidden"
-                                onChange={(e) => {
-                                  const files = Array.from(e.currentTarget.files || []);
-                                  e.currentTarget.value = "";
-                                  void uploadFiles(files, s);
-                                }}
-                              />
-                            </label>
-                          </div>
                         </div>
                       )}
                     </div>
@@ -1253,7 +1293,27 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   />
                   <Button onClick={addSubtask} size="icon"><Plus className="h-4 w-4" /></Button>
                 </div>
-                <p className="text-[11px] text-muted-foreground">Arraste pela alça ⋮⋮ para reordenar. Clique no título ou na descrição para editar (Enter salva, Esc cancela). A seta abre os responsáveis e arquivos de cada etapa.</p>
+                {(newSubtask.trim() || newSubtaskNotes) && (
+                  <Textarea
+                    aria-label="Descrição da nova subtarefa"
+                    placeholder="Descrição da etapa (opcional). Ela acompanha o prazo no e-mail dos responsáveis."
+                    value={newSubtaskNotes}
+                    onChange={(event) => setNewSubtaskNotes(event.target.value)}
+                    className="min-h-16 text-sm"
+                  />
+                )}
+                {!individual && !templateDraft && (newSubtask.trim() || newStepRequest !== null) && (
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2 text-xs font-medium">
+                      <Checkbox checked={newStepRequest !== null} onCheckedChange={(checked) => setNewStepRequest(checked ? "" : null)} />
+                      Solicitar documentos aos responsáveis desta subtarefa
+                    </label>
+                    {newStepRequest !== null && <Textarea aria-label="Pedido da nova subtarefa" maxLength={2000}
+                      placeholder="Ex. Anexar a licença e o comprovante até o prazo desta etapa."
+                      value={newStepRequest} onChange={(event) => setNewStepRequest(event.target.value)} />}
+                  </div>
+                )}
+                <p className="text-[11px] text-muted-foreground">Use + para adicionar a subtarefa. Depois, clique em Anexar arquivos na própria etapa. A seta abre os responsáveis.</p>
 
               </TabsContent>
 
@@ -1316,6 +1376,46 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                 </div>
               </TabsContent>
               <TabsContent value="files" className="space-y-2">
+                {!individual && (
+                  <IndividualDocumentRequest
+                    key={clientId}
+                    clientId={clientId}
+                    clientName={clients?.find((c) => c.id === clientId)?.name}
+                    profiles={profiles}
+                    blocked={task && task.client_id !== clientId && clientId
+                      ? "Salve a mudança de cliente e abra o cartão novamente."
+                      : status === "done" || task?.completed_at
+                        ? "Reabra a tarefa para solicitar documentos."
+                        : undefined}
+                    submit={createIndividualRequest}
+                  />
+                )}
+                {currentTaskId && (subtasks.length > 0 || chooseDestination) && (
+                  <label className="block space-y-1 text-xs font-medium">
+                    <span>Local dos arquivos</span>
+                    <select className="h-9 w-full rounded-md border bg-background px-2 text-sm"
+                      aria-label="Local dos arquivos" value={chooseDestination ? "choose" : fileStep?.id ?? ""}
+                      onChange={(e) => setFileStepId(e.target.value)}>
+                      {chooseDestination && <option value="choose" disabled>Escolha onde anexar</option>}
+                      <option value="">Arquivos gerais da tarefa</option>
+                      {subtasks.map((s) => <option key={s.id} value={s.id}>
+                        {s.document_individual ? "Individual" : "Subtarefa"} · {s.title}
+                      </option>)}
+                    </select>
+                  </label>
+                )}
+                {chooseDestination ? (
+                  <p className="text-xs text-muted-foreground">
+                    {openRequests.length > 0 && individual
+                      ? "Use Responder no pedido desejado. Só você e a equipe autorizada verão sua resposta."
+                      : "Confira o destino antes de anexar. A etapa selecionada está indisponível."}
+                  </p>
+                ) : fileStep && currentTaskId ? (
+                  <SubtaskDocuments key={fileStep.id} focus step={fileStep} taskId={currentTaskId} profiles={profiles}
+                    onRequest={(request) => setSubtasks((current) =>
+                      current.map((s) => s.id === fileStep.id ? { ...s, ...request } : s))} />
+                ) : <>
+                <p className="text-xs text-muted-foreground">Os arquivos gerais ficam visíveis para quem acessa a tarefa.</p>
                 {attachments.map(a => (
                   <div key={a.id} className="flex items-center gap-2 rounded-md border bg-muted/30 px-3 py-2">
                     {a.mime_type === LINK_MIME ? <Link2 className="h-4 w-4 text-muted-foreground" /> : <Paperclip className="h-4 w-4 text-muted-foreground" />}
@@ -1325,7 +1425,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                     <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => deleteAttachment(a)}><X className="h-3.5 w-3.5" /></Button>
                   </div>
                 ))}
-                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed py-3 text-sm text-muted-foreground hover:bg-muted/40">
+                <label className="flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed border-primary/40 bg-primary/5 py-3 text-sm font-medium text-primary hover:bg-primary/10">
                   <Paperclip className="h-4 w-4" /> {attachmentUploading ? "Enviando…" : "Anexar arquivos"}
                   <input
                     type="file"
@@ -1339,11 +1439,30 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                     }}
                   />
                 </label>
+                </>}
+                {currentTaskId && !fileStep && openRequests.length > 0 && (
+                  <div className="space-y-1 pt-2">
+                    <p className="text-xs font-medium">Pedidos em aberto por subtarefa</p>
+                    {openRequests.map((s) => (
+                      <button key={s.id} type="button" onClick={() => setFileStepId(s.id)}
+                        className="flex w-full items-center justify-between gap-2 rounded-md border px-3 py-2 text-left text-sm hover:bg-muted">
+                        <span className="min-w-0 break-words">{s.title}
+                          <span className="block text-xs text-muted-foreground">
+                            {individual ? "Atribuído a você" : subtaskAssigneeIds(s).map((id) =>
+                              profiles?.find((p) => p.id === id)?.full_name || "Responsável").join(", ")}
+                            {s.due_date && " · " + format(new Date(s.due_date), "dd/MM/yyyy")}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-xs font-medium text-primary">{individual ? "Responder" : "Ver pedido"}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </TabsContent>
             </Tabs>
           )}
 
-          <div className="flex justify-between gap-2 pt-2">
+          <div className="flex flex-wrap justify-between gap-2 pt-2">
             <div>
               {currentTaskId && canDeleteTask && (
                 <Button variant="ghost" onClick={remove} className="text-destructive hover:text-destructive">

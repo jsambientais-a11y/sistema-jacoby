@@ -113,7 +113,7 @@ function AccessForm({ value, onChange, includeCredentials = false, passwordRequi
         </Button>}
       </div><p className="text-xs text-muted-foreground">Marque somente as áreas que este colaborador poderá usar. Financeiro, Faturamento e Configurações de movimentação são exclusivos de Juliana e Reinan.</p><div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">{ACCESS_OPTIONS.map(([key, label]) => <label key={key} className="flex cursor-pointer items-center gap-2 text-sm"><Checkbox checked={value.role === "admin" || value.permissions.includes(key)} disabled={value.role === "admin" || value.role === "client"} onCheckedChange={() => toggle(key)} />{label}</label>)}</div></div>
     {value.role === "collaborator" && value.permissions.includes("tasks") && (
-      <ProcessClientAccess clients={clients} ids={value.taskClientIds} loading={isPending} error={isError}
+      <ProcessClientAccess clients={clients} ids={value.taskClientIds} permissions={value.permissions} loading={isPending} error={isError}
         onChange={(taskClientIds) => onChange({ ...value, taskClientIds })} />
     )}
   </div>;
