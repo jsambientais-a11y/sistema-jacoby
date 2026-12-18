@@ -1,5 +1,5 @@
 /**
- * Gestão de Projetos: Kanban, filtros, ordenação, arrastar/soltar e conclusão de tarefas.
+ * Gestão de Processos: Kanban, filtros, ordenação, arrastar/soltar e conclusão de tarefas.
  * Mantenha alterações de banco no hook de dados/migrations; esta tela orquestra a interface.
  */
 import { createFileRoute } from "@tanstack/react-router";
@@ -72,7 +72,7 @@ import { useAuth } from "@/hooks/use-auth";
 import {
   useTasks,
   useColumns,
-  useClients,
+  useTaskClients,
   useTaskProfiles,
   useTaskTags,
   useTaskStatuses,
@@ -360,7 +360,7 @@ function KanbanPage() {
   const { data: rawColumns = [] } = useColumns();
   const { data: userColOrder = [] } = useUserColumnOrder();
   const { data: userTaskOrder = [] } = useUserTaskOrder();
-  const { data: clients = [] } = useClients();
+  const { data: clients = [] } = useTaskClients();
   const { data: profiles = [] } = useTaskProfiles();
   const { data: tags = [] } = useTaskTags();
   const { data: statuses = [] } = useTaskStatuses();

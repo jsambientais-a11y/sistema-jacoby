@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ArrowDown, ArrowUp, ExternalLink, FileText, Paperclip, Trash2 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { useClients } from "@/hooks/use-data";
+import { useTaskClients } from "@/hooks/use-data";
 import { toast } from "sonner";
 import { AttachmentPreviewDialog, type PreviewableAttachment } from "@/components/AttachmentPreviewDialog";
 
@@ -35,7 +35,7 @@ export function ClientFilesSheet({
   initialClientId?: string | null;
 }) {
   const { user } = useAuth();
-  const { data: clients = [] } = useClients();
+  const { data: clients = [] } = useTaskClients();
   const [clientId, setClientId] = useState<string | null>(initialClientId ?? null);
   const [files, setFiles] = useState<ClientFile[]>([]);
   const [urls, setUrls] = useState<Record<string, string>>({});

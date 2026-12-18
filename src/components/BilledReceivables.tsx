@@ -612,7 +612,7 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
         <p className="border-b px-3 py-2 text-xs text-muted-foreground">
           Uma linha por BM, com o total a receber pela Jacoby. Os filtros localizam boletins; o
           total inclui todas as suas origens. O PDF inclui apenas os lançamentos que correspondem
-          aos filtros. Expanda para conferir valores, projetos e baixas.
+          aos filtros. Expanda para conferir valores, processos e baixas.
         </p>
         {loadError ? (
           <p className="p-8 text-center text-sm text-destructive">
@@ -641,7 +641,7 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
                   <th className="px-3 py-2.5">Boletim</th>
                   <th className="px-3 py-2.5 text-right">Total do BM</th>
                   <th className="px-3 py-2.5">Situação</th>
-                  <th className="px-3 py-2.5">Projeto</th>
+                  <th className="px-3 py-2.5">Processo</th>
                   <th className="px-3 py-2.5 text-right">
                     <span className="sr-only">Ações</span>
                   </th>
@@ -699,7 +699,7 @@ export function BilledReceivables({ flow }: { flow: ReturnType<typeof useBilling
                                   <th className="px-3 py-2">Origem / nota</th>
                                   <th className="px-3 py-2 text-right">Valor</th>
                                   <th className="px-3 py-2">Situação</th>
-                                  <th className="px-3 py-2">Projeto</th>
+                                  <th className="px-3 py-2">Processo</th>
                                   <th className="px-3 py-2">
                                     <span className="sr-only">Ações do lançamento</span>
                                   </th>
@@ -857,7 +857,7 @@ function BulletinRow({
           </Link>
         ) : (
           <span className="text-xs text-muted-foreground">
-            {taskIds.length ? `${taskIds.length} projetos nos detalhes` : "—"}
+            {taskIds.length ? `${taskIds.length} processos nos detalhes` : "—"}
           </span>
         )}
       </td>
@@ -1270,7 +1270,7 @@ function ProjectLink({
     return (
       <span
         className="text-xs text-muted-foreground"
-        title="O vínculo com projetos será liberado após a atualização do banco."
+        title="O vínculo com processos será liberado após a atualização do banco."
       >
         —
       </span>
@@ -1311,7 +1311,7 @@ function ProjectLink({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 p-0">
         <Command>
-          <CommandInput placeholder="Buscar tarefa da Gestão de Projetos…" />
+          <CommandInput placeholder="Buscar tarefa da Gestão de Processos…" />
           <CommandList>
             <CommandEmpty>Nenhuma tarefa encontrada.</CommandEmpty>
             <CommandGroup>

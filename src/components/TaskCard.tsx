@@ -163,7 +163,7 @@ export function TaskCard({
   minimal = false,
 }: Props) {
   const qc = useQueryClient();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, taskClientIds } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
   const descTextareaRef = useRef<HTMLTextAreaElement>(null);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
@@ -1586,7 +1586,7 @@ export function TaskCard({
                   <Select value={task.client_id ?? "none"} onValueChange={(v) => { void update({ client_id: v === "none" ? null : v }); close(); }}>
                     <SelectTrigger className="h-8 text-xs"><SelectValue /></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Nenhum</SelectItem>
+                      {!taskClientIds && <SelectItem value="none">Nenhum</SelectItem>}
                       {clients.map((c) => (<SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>))}
                     </SelectContent>
                   </Select>

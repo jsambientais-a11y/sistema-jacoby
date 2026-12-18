@@ -17,14 +17,16 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { supabase } from "@/integrations/supabase/client";
 import type { Database } from "@/integrations/supabase/types";
+import { insertTaskDraft, missingProjectEmailColumn } from "@/lib/project-email-compat";
 import { isStaticPreview, useAuth } from "@/hooks/use-auth";
-import { useClients, useColumns, useTaskProfiles, type Task } from "@/hooks/use-data";
+import { useTaskClients, useColumns, useTaskProfiles, type Task } from "@/hooks/use-data";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Trash2, Paperclip, Send, Download, ExternalLink, X, Plus, Link2, ChevronDown, ChevronRight, Clock3, AlignLeft, Pencil } from "lucide-react";
 import { format } from "date-fns";
 import { AttachmentPreviewDialog } from "@/components/AttachmentPreviewDialog";
 import { collaboratorChanges } from "@/lib/task-notifications";
+import { REQUIRED_BILLING_COPY } from "@/lib/billing-email-copy-status";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RichTextEditor, RichTextView } from "@/components/RichTextEditor";
 import { SortableSubtaskList, SubtaskDragHandle, SubtaskNotesInline } from "@/components/SortableSubtaskList";
@@ -58,9 +60,10 @@ const LINK_MIME = "text/uri-list";
 
 export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialTemplate, initialDraft }: Props) {
   const qc = useQueryClient();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, taskClientIds } = useAuth();
   const { data: cols } = useColumns();
-  const { data: clients } = useClients();
+  const { data: clients } = useTaskClients();
+  const defaultClient = taskClientIds?.length === 1 ? taskClientIds[0] : "";
   const { data: profiles } = useTaskProfiles();
 
   const templates = useProcessTemplates();
@@ -93,7 +96,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     setTitle(model.title);setDescription("");
     setPriority(model.priority as Task["priority"]);setStatus("todo");
     setColumnId(defaultColumnId || cols?.[0]?.id || "");
-    setClientId("");setDueDate("");setDueTime("");setCollaboratorIds([]);
+    setClientId(defaultClient);setDueDate("");setDueTime("");setCollaboratorIds([]);
     setAssigneeId(user?.id || "");
     setClientPortalVisible(false);setClientDocumentRequest(false);setRecurrenceEnabled(false);
   };
@@ -112,6 +115,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   const [clientDocumentRequest, setClientDocumentRequest] = useState(false);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
   const currentTaskIdRef = useRef<string | null>(null);
+  const legacyDraftIdRef = useRef<string | null>(null);
 
 
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
@@ -172,7 +176,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       loadRelated(task.id);
     } else {
       setTitle(""); setDescription(""); setStatus("todo"); setPriority("medium");
-      setColumnId(defaultColumnId ?? ""); setClientId(""); setAssigneeId(user?.id || ""); setCollaboratorIds([]); setDueDate(""); setDueTime(""); setClientPortalVisible(false); setClientDocumentRequest(false);
+      setColumnId(defaultColumnId ?? ""); setClientId(defaultClient); setAssigneeId(user?.id || ""); setCollaboratorIds([]); setDueDate(""); setDueTime(""); setClientPortalVisible(false); setClientDocumentRequest(false);
       currentTaskIdRef.current = null;
       setCurrentTaskId(null);
       setSubtasks([]); setComments([]); setAttachments([]); setNewCommentTitle(""); setNewComment(""); setOpenComments({});
@@ -187,12 +191,12 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     if (!task && initialTemplate) applyTemplate(initialTemplate);
     if (!task && !initialTemplate && initialDraft) {
       setTitle(initialDraft.title);
-      setClientId(initialDraft.clientId ?? "");
+      setClientId(initialDraft.clientId ?? defaultClient);
       setDueDate(initialDraft.dueDate ?? "");
       setPriority(initialDraft.priority);
     }
 
-  }, [open, task, defaultColumnId, initialTemplate, initialDraft]);
+  }, [open, task, defaultColumnId, initialTemplate, initialDraft, defaultClient]);
 
   const loadRelated = async (taskId: string) => {
     const [s, c, a] = await Promise.all([
@@ -306,11 +310,26 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     return { user: authenticatedUser, client: authenticatedClient };
   };
 
+  const insertDraft = async (
+    client: typeof supabase,
+    row: ReturnType<typeof buildPayload> & { id: string; created_by: string },
+  ) => {
+    const result = await insertTaskDraft(row, (data) => client.from("tasks").insert(data));
+    if (result.legacySchema && !result.error) legacyDraftIdRef.current = row.id;
+    return result;
+  };
+
   // Ensures a task row exists so sub-features (subtasks/comments/files) can attach.
   // Auto-creates a draft when the dialog is in "new task" mode.
+  const validProcessClient = () => {
+    if (!taskClientIds || (clientId && clients?.some((client) => client.id === clientId))) return true;
+    toast.error("Selecione um cliente autorizado para este processo.");
+    return false;
+  };
   const ensureTask = async (): Promise<string | null> => {
     const existingId = currentTaskIdRef.current ?? currentTaskId;
     if (existingId) return existingId;
+    if (!validProcessClient()) return null;
     if (templateDraft) { toast.message("Salve o novo processo para começar a atualizar as etapas e anexos."); return null; }
     const authenticated = await getAuthenticatedUser();
     if (!authenticated) return null;
@@ -321,7 +340,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     // from inside the same RETURNING statement. A client UUID lets us continue
     // with the new task without that second RLS evaluation.
     const taskId = crypto.randomUUID();
-    const { error } = await authenticated.client.from("tasks").insert({
+    const { error } = await insertDraft(authenticated.client, {
       id: taskId,
       ...buildPayload(),
       // Adding a file/subtask creates an internal draft; only explicit Save publishes a request.
@@ -370,6 +389,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   };
 
   const save = async () => {
+    if (!validProcessClient()) return;
     if (!title.trim()) { toast.error("Título é obrigatório"); return; }
     const authenticated = await getAuthenticatedUser();
     if (!authenticated) return;
@@ -393,7 +413,13 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         const rows=instantiateProcessSteps(templateDraft,taskId,dueDate,true,()=>crypto.randomUUID()).map((row,index)=>({...row,due_date:deadlineToIso(templateStepDates[index] || "")}));
         if (newSubtask.trim()) rows.push({id:crypto.randomUUID(),task_id:taskId,title:newSubtask.trim(),notes:null,done:false,position:rows.length,assignee_id:newSubtaskAssignee || null,due_date:deadlineToIso(newSubtaskDue)});
         const knownPeople=new Set((profiles||[]).map(profile=>profile.id));
-        const created=await authenticated.client.from("tasks").insert({id:taskId,...payload,status:"todo",completed_at:null,created_by:authenticated.user.id});
+        const created = await insertDraft(authenticated.client, {
+          id: taskId,
+          ...payload,
+          status: "todo",
+          completed_at: null,
+          created_by: authenticated.user.id,
+        });
         if(created.error)throw created.error;
         try {
           if(rows.length) {
@@ -445,7 +471,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         return;
       } else {
         const taskId = crypto.randomUUID();
-        const { error } = await authenticated.client.from("tasks").insert({
+        const { error } = await insertDraft(authenticated.client, {
           id: taskId,
           ...payload,
           created_by: authenticated.user.id,
@@ -457,7 +483,27 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         await syncCollaborators(taskId);
         if (!(await commitPendingSubtask(taskId))) return;
       }
-      toast.success(templateDraft && !task ? "Novo processo criado a partir do modelo." : currentTaskId || task ? "Tarefa atualizada" : "Tarefa criada");
+      // An attachment can create a draft before Save. A template can still roll back
+      // after its INSERT. Release the email only after the complete save succeeds.
+      const savedId = currentTaskIdRef.current;
+      let noticeFailed = false;
+      let missingEmailSchema = Boolean(savedId && legacyDraftIdRef.current === savedId);
+      if (savedId && !missingEmailSchema && (!task || task.project_email_ready === false) && !isStaticPreview) {
+        const result = await authenticated.client
+          .from("tasks")
+          .update({ project_email_ready: true })
+          .eq("id", savedId)
+          .eq("project_email_ready", false)
+          .select("id")
+          .maybeSingle();
+        missingEmailSchema = missingProjectEmailColumn(result.error);
+        noticeFailed = Boolean(result.error || !result.data);
+      }
+      if (missingEmailSchema) {
+        toast.success("Tarefa salva. Os avisos por e-mail ainda não estão disponíveis neste banco.");
+      } else if (noticeFailed) {
+        toast.warning("Tarefa salva. Não foi possível programar o aviso por e-mail. Abra a tarefa e salve novamente.");
+      } else toast.success(templateDraft && !task ? "Novo processo criado a partir do modelo." : currentTaskId || task ? "Tarefa atualizada" : "Tarefa criada");
       await Promise.all([
         qc.invalidateQueries({ queryKey: ["tasks"] }),
         qc.invalidateQueries({ queryKey: ["subtasks"] }),
@@ -822,9 +868,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
               </Select>
             </div>
             <div className="space-y-2">
-              <Label className="text-xs">Cliente{templateDraft ? " *" : ""}</Label>
+              <Label className="text-xs">Cliente{templateDraft || taskClientIds ? " *" : ""}</Label>
               <Select
-                value={clientId || "none"}
+                value={clientId || (taskClientIds ? "" : "none")}
                 onValueChange={(v) => {
                   const next = v === "none" ? "" : v;
                   if (next !== clientId) {
@@ -834,9 +880,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   setClientId(next);
                 }}
               >
-                <SelectTrigger><SelectValue placeholder="Nenhum" /></SelectTrigger>
+                <SelectTrigger><SelectValue placeholder={taskClientIds ? "Selecionar cliente" : "Nenhum"} /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Nenhum</SelectItem>
+                  {!taskClientIds && <SelectItem value="none">Nenhum</SelectItem>}
                   {clients?.map(c => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}
                 </SelectContent>
               </Select>
@@ -852,6 +898,17 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
               </Select>
             </div>
           </div>
+
+          {(!task || task.project_email_ready === false) && !isStaticPreview && (
+            <p className="text-xs leading-relaxed text-muted-foreground">
+              {!assigneeId
+                ? "Sem responsável, esta tarefa fica fora dos avisos por e-mail."
+                : (recurrenceEnabled
+                    ? "Com a automação ativa, cada ocorrência gera um aviso ao responsável."
+                    : "Com a automação ativa, o responsável recebe um e-mail ao criar o processo.") +
+                  " Atrasos entram no resumo diário das 8h. Cópia para " + REQUIRED_BILLING_COPY + "."}
+            </p>
+          )}
 
           {clientId && (
             <div className="space-y-2 rounded-md border border-primary/20 bg-primary/5 p-3">

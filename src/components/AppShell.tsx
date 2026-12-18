@@ -35,6 +35,7 @@ import {
   HandCoins,
   Wallet,
 } from "lucide-react";
+import { onlyProcesses } from "@/lib/process-client-access";
 import { EnvironmentSwitch } from "@/components/EnvironmentSwitch";
 import { NotificationBell } from "@/components/NotificationBell";
 import { AssignmentPopup } from "@/components/AssignmentPopup";
@@ -72,7 +73,7 @@ type NavItem = {
 };
 const allNav: readonly NavItem[] = [
   { to: "/dashboard", label: "Dashboard", icon: LayoutDashboard, permission: "dashboard" },
-  { to: "/tasks", label: "Gestão de Projetos", icon: ListChecks, permission: "tasks" },
+  { to: "/tasks", label: "Gestão de Processos", icon: ListChecks, permission: "tasks" },
   {
     to: "/portal/residuos",
     label: "Boletim de Medição",
@@ -106,7 +107,8 @@ export function AppShell({
   children: ReactNode;
   showClientIso?: boolean;
 }) {
-  const { profile, user, signOut, isAdmin, isClient, hasPermission } = useAuth();
+  const { profile, user, signOut, isAdmin, isClient, hasPermission, isCollaborator, permissions } = useAuth();
+  const processesOnly = isCollaborator && !isAdmin && !isClient && onlyProcesses(permissions);
   const nav = useMemo(() => {
     const visibleItems = allNav.filter(
       (item) =>
@@ -165,7 +167,7 @@ export function AppShell({
         <div className={`jacoby-sidebar-brand ${sidebarOpen ? "px-4 py-5" : "px-2 py-5"}`}>
           {sidebarOpen ? (
             <>
-              <Link to="/dashboard" className="jacoby-sidebar-brand__link" title="Ir para o início">
+              <Link to={processesOnly ? "/tasks/kanban" : "/dashboard"} className="jacoby-sidebar-brand__link" title="Ir para o início">
                 <img
                   src={jacobyLogoFull}
                   alt="Jacoby Soluções Ambientais"
@@ -179,7 +181,7 @@ export function AppShell({
               </Link>
             </>
           ) : (
-            <Link to="/dashboard" className="group rounded-xl" title="Ir para o início">
+            <Link to={processesOnly ? "/tasks/kanban" : "/dashboard"} className="group rounded-xl" title="Ir para o início">
               <JacobyMark className="h-10 w-10" />
             </Link>
           )}
@@ -297,7 +299,7 @@ export function AppShell({
           Jacoby
         </span>
         <div id="app-updates-mobile" />
-        {!isClient && <EnvironmentSwitch active="management" />}
+        {!isClient && !processesOnly && <EnvironmentSwitch active="management" />}
         <NotificationBell />
       </div>
 
@@ -429,7 +431,7 @@ export function AppShell({
           )}
           <div className="flex items-center gap-3">
             <div id="app-updates-desktop" />
-            {!isClient && <EnvironmentSwitch active="management" />}
+            {!isClient && !processesOnly && <EnvironmentSwitch active="management" />}
             <NotificationBell />
           </div>
         </div>
@@ -490,7 +492,7 @@ function PortalNavGroup({
         {isClient && (
           <Link to="/portal/projetos" onClick={onNavigate} className={item}>
             <ListChecks className="h-4 w-4" />
-            Gestão de projetos
+            Gestão de Processos
           </Link>
         )}
         {isClient && (

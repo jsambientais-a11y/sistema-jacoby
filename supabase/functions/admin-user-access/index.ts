@@ -95,18 +95,72 @@ export default {
     if (role === "client" && !validUuid(data.clientId)) return response({ error: "Selecione o cliente que será vinculado a este acesso." }, 400);
     const permissions = role === "admin" ? allAdminPermissions : role === "client" ? clientPermissions : Array.isArray(data.permissions) ? data.permissions : [];
 
-    if (action === "create") {
+    // Separate actions make an old deployment fail closed instead of silently
+    // accepting a restricted account as an ordinary collaborator.
+    const scopedCreate = action === "create_scoped";
+    const scopedUpdate = action === "update_scoped";
+    if (scopedCreate || scopedUpdate) {
+      const ids = data.taskClientIds;
+      if (role === "client" || (scopedUpdate && !validUuid(data.userId)) ||
+        (scopedCreate && ids == null) ||
+        (ids !== null && (role !== "collaborator" || !permissions.includes("tasks") ||
+          !Array.isArray(ids) || !ids.length || !ids.every(validUuid)))) {
+        return response({ error: "Escolha pelo menos um cliente válido para a Gestão de Processos." }, 400);
+      }
+      const { error: schemaError } = await admin.from("user_permissions").select("task_client_ids").limit(0);
+      if (schemaError) return response({ error: "O banco ainda não está preparado para restringir processos por cliente." }, 503);
+      if (ids !== null) {
+        const { data: clients, error } = await admin.from("clients")
+          .select("id").eq("is_demo", false).in("id", ids);
+        if (error) throw error;
+        if (clients?.length !== ids.length) return response({ error: "Revise a seleção de clientes." }, 400);
+      }
+      if (scopedUpdate) {
+        const { error } = await admin.rpc("save_process_access", {
+          actor: authData.user.id, target: data.userId, new_role: role,
+          new_permissions: permissions, allowed_clients: ids,
+        });
+        if (error) throw error;
+        return response({ ok: true });
+      }
+    } else if (data.taskClientIds != null) {
+      return response({ error: "Use o cadastro com seleção de clientes." }, 400);
+    }
+
+    if (action === "create" || scopedCreate) {
       if (typeof data.fullName !== "string" || data.fullName.trim().length < 2) return response({ error: "Informe o nome completo." }, 400);
       if (typeof data.email !== "string" || !/^\S+@\S+\.\S+$/.test(data.email)) return response({ error: "Informe um e-mail válido." }, 400);
       if (typeof data.password !== "string" || data.password.length < 6) return response({ error: "A senha provisória deve ter ao menos 6 caracteres." }, 400);
 
       const { data: created, error: createError } = await admin.auth.admin.createUser({
         email: data.email.trim().toLowerCase(),
-        password: data.password,
+        // The requested password becomes usable only after the scope is committed.
+        password: scopedCreate ? crypto.randomUUID() + "aA1!" : data.password,
+        ...(scopedCreate ? { ban_duration: "876000h" } : {}),
         email_confirm: true,
         user_metadata: { full_name: data.fullName.trim(), role },
       });
       if (createError || !created.user) throw createError ?? new Error("Não foi possível criar o usuário.");
+
+      if (scopedCreate) {
+        const id = created.user.id;
+        const { error } = await admin.rpc("save_process_access", {
+          actor: authData.user.id, target: id, new_role: role,
+          new_permissions: permissions, allowed_clients: data.taskClientIds,
+        });
+        if (error) {
+          const cleanup = await admin.auth.admin.deleteUser(id);
+          if (cleanup.error) throw new Error("O cadastro ficou bloqueado. Confira o usuário antes de tentar novamente.");
+          throw error;
+        }
+        const enabled = await admin.auth.admin.updateUserById(id, { password: data.password, ban_duration: "none" });
+        if (enabled.error) {
+          const cleanup = await admin.auth.admin.deleteUser(id);
+          if (cleanup.error) throw new Error("Confira o status do novo cadastro antes de tentar novamente.");
+          throw enabled.error;
+        }
+        return response({ userId: id });
+      }
 
       const { error: permissionsError } = await admin.from("user_permissions").upsert({
         user_id: created.user.id,

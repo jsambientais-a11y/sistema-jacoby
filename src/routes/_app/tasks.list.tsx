@@ -9,7 +9,7 @@ import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
   useTasks,
   useColumns,
-  useClients,
+  useTaskClients,
   useProfiles,
   useSubtasks,
   useTaskCollaborators,
@@ -33,7 +33,7 @@ export const Route = createFileRoute("/_app/tasks/list")({
 
 function ListPage() {
   const { data: tasks = [] } = useTasks();
-  const { data: clients = [] } = useClients();
+  const { data: clients = [] } = useTaskClients();
   const { data: profiles = [] } = useProfiles();
   const { data: subtasks = [] } = useSubtasks();
   const { data: collaborators = [] } = useTaskCollaborators();

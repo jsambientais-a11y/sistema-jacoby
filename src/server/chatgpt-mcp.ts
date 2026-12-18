@@ -142,7 +142,7 @@ const guides = {
   },
   processos: {
     texto:
-      "Gestão de Projetos usa tarefas, subtarefas, prazos e responsáveis. Modelos reutilizam as etapas para novos clientes. Ao criar a partir de um modelo, a descrição começa vazia e o responsável inicial é quem cria. Revise cliente, etapas e prazos antes de salvar.",
+      "Gestão de Processos usa tarefas, subtarefas, prazos e responsáveis. Modelos reutilizam as etapas para novos clientes. Ao criar a partir de um modelo, a descrição começa vazia e o responsável inicial é quem cria. Revise cliente, etapas e prazos antes de salvar.",
     tela: "/tasks/kanban",
   },
   configuracoes: {

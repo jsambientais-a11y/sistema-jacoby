@@ -57,7 +57,7 @@ export function InlineTaskEditor({
   dragHandleProps,
 }: Props) {
   const qc = useQueryClient();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, taskClientIds } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [form, setForm] = useState({
     title: task.title,
@@ -434,7 +434,7 @@ export function InlineTaskEditor({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="none">Nenhum</SelectItem>
+                  {!taskClientIds && <SelectItem value="none">Nenhum</SelectItem>}
                   {clients.map((client) => (
                     <SelectItem key={client.id} value={client.id}>
                       {client.name}

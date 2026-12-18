@@ -1,5 +1,7 @@
 import { createFileRoute, Navigate } from "@tanstack/react-router";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
+import { ProcessClientAccess } from "@/components/ProcessClientAccess";
+import { processAccessAction, readProcessClientIds, type ProcessClientIds } from "@/lib/process-client-access";
 import { useClients, useProfiles } from "@/hooks/use-data";
 import { Card } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
@@ -22,7 +24,7 @@ export const Route = createFileRoute("/_app/users")({ component: UsersPage });
 
 const ACCESS_OPTIONS = [
   ["dashboard", "Dashboard"],
-  ["tasks", "Gestão de Projetos"],
+  ["tasks", "Gestão de Processos"],
   ["clients", "Clientes"],
   ["outsourced", "Terceirizados"],
   ["reports", "Relatórios"],
@@ -34,8 +36,8 @@ const ACCESS_OPTIONS = [
   ["settings", "Personalizar"],
 ] as const;
 type Role = "admin" | "collaborator" | "client";
-type FormState = { fullName: string; email: string; password: string; role: Role; permissions: string[]; clientId: string };
-const defaults: FormState = { fullName: "", email: "", password: "", role: "collaborator", permissions: ["dashboard", "tasks"], clientId: "" };
+type FormState = { fullName: string; email: string; password: string; role: Role; permissions: string[]; clientId: string; taskClientIds: ProcessClientIds };
+const defaults: FormState = { fullName: "", email: "", password: "", role: "collaborator", permissions: ["dashboard", "tasks"], clientId: "", taskClientIds: null };
 const roleLabel: Record<Role, string> = { admin: "Administrador", collaborator: "Colaboradores", client: "Cliente" };
 
 function UserCategorySection({
@@ -73,7 +75,7 @@ function UserCategorySection({
 }
 
 function AccessForm({ value, onChange, includeCredentials = false, passwordRequired = true }: { value: FormState; onChange: (next: FormState) => void; includeCredentials?: boolean; passwordRequired?: boolean }) {
-  const { data: clients = [] } = useClients();
+  const { data: clients = [], isPending, isError } = useClients();
   const toggle = (permission: string) => onChange({ ...value, permissions: value.permissions.includes(permission) ? value.permissions.filter((item) => item !== permission) : [...value.permissions, permission] });
   return <div className="space-y-4">
     {includeCredentials && <><div className="space-y-2"><Label>Nome completo</Label><Input value={value.fullName} onChange={(e) => onChange({ ...value, fullName: e.target.value })} required /></div><div className="space-y-2"><Label>Login (e-mail)</Label><Input type="email" value={value.email} onChange={(e) => onChange({ ...value, email: e.target.value })} required /></div><div className="space-y-2"><Label>{passwordRequired ? "Senha provisória" : "Nova senha (opcional)"}</Label><Input type="password" minLength={6} autoComplete="new-password" value={value.password} onChange={(e) => onChange({ ...value, password: e.target.value })} required={passwordRequired} placeholder={passwordRequired ? "Mínimo de 6 caracteres" : "Deixe em branco para manter a senha atual"} />{!passwordRequired && <p className="text-xs text-muted-foreground">Por segurança, a senha anterior não é exibida. Preencha apenas se quiser substituí-la.</p>}</div></>}
@@ -102,13 +104,28 @@ function AccessForm({ value, onChange, includeCredentials = false, passwordRequi
         </label>
       )}
     {value.role === "collaborator" && <label className="flex items-start gap-3 rounded-lg border p-3"><Checkbox checked={value.permissions.includes("billing_lock_finalized")} onCheckedChange={(checked) => onChange({ ...value, permissions: checked ? [...new Set([...value.permissions, "billing_lock_finalized"])] : value.permissions.filter(item => item !== "billing_lock_finalized") })} /><span className="text-sm"><span className="font-medium">Bloquear alterações em BMs finalizados</span><span className="mt-1 block text-xs text-muted-foreground">Mantém os acessos atuais e a edição dos BMs abertos. Nos finalizados permite somente consulta, sem alterar, excluir, reabrir, publicar ou enviar.</span></span></label>}
-    <div className="space-y-2"><Label>Acessos do sistema</Label><p className="text-xs text-muted-foreground">Marque somente as áreas que este colaborador poderá usar. Financeiro, Faturamento e Configurações de movimentação são exclusivos de Juliana e Reinan.</p><div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">{ACCESS_OPTIONS.map(([key, label]) => <label key={key} className="flex cursor-pointer items-center gap-2 text-sm"><Checkbox checked={value.role === "admin" || value.permissions.includes(key)} disabled={value.role === "admin" || value.role === "client"} onCheckedChange={() => toggle(key)} />{label}</label>)}</div></div>
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Label>Acessos do sistema</Label>
+        {value.role === "collaborator" && <Button type="button" variant="outline" size="sm"
+          onClick={() => onChange({ ...value, permissions: ["tasks", ...value.permissions.filter((key) => key === "billing_lock_finalized")] })}>
+          Somente Gestão de Processos
+        </Button>}
+      </div><p className="text-xs text-muted-foreground">Marque somente as áreas que este colaborador poderá usar. Financeiro, Faturamento e Configurações de movimentação são exclusivos de Juliana e Reinan.</p><div className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">{ACCESS_OPTIONS.map(([key, label]) => <label key={key} className="flex cursor-pointer items-center gap-2 text-sm"><Checkbox checked={value.role === "admin" || value.permissions.includes(key)} disabled={value.role === "admin" || value.role === "client"} onCheckedChange={() => toggle(key)} />{label}</label>)}</div></div>
+    {value.role === "collaborator" && value.permissions.includes("tasks") && (
+      <ProcessClientAccess clients={clients} ids={value.taskClientIds} loading={isPending} error={isError}
+        onChange={(taskClientIds) => onChange({ ...value, taskClientIds })} />
+    )}
   </div>;
 }
 
 function UsersPage() {
   const { isAdmin, user, loading } = useAuth(); const qc = useQueryClient(); const { data: profiles = [] } = useProfiles(); const { data: clients = [] } = useClients();
   const [createOpen, setCreateOpen] = useState(false); const [editing, setEditing] = useState<string | null>(null); const [form, setForm] = useState<FormState>(defaults);
+  const wasScoped = useRef(false);
+  const editRequest = useRef(0);
+  const taskClientIds = form.role === "collaborator" && form.permissions.includes("tasks") ? form.taskClientIds : null;
+  const invalidScope = taskClientIds !== null && (!taskClientIds.length || taskClientIds.some(id => !clients.some(client => client.id === id)));
   const [resetTarget, setResetTarget] = useState<any | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const { data: roles = [] } = useQuery({ queryKey: ["roles"], queryFn: async () => (await supabase.from("user_roles").select("user_id, role")).data ?? [] });
@@ -124,10 +141,9 @@ function UsersPage() {
     },
   });
   const { data: clientLinks = [] } = useQuery({ queryKey: ["client_user_links"], queryFn: async () => ((await (supabase.from("client_user_links" as any) as any).select("user_id, client_id")).data ?? []) as { user_id: string; client_id: string }[] });
-  const { data: permissionRows = [] } = useQuery({ queryKey: ["user_permissions"], queryFn: async () => ((await (supabase.from("user_permissions") as any).select("user_id, permissions")).data ?? []) as { user_id: string; permissions: string[] }[] });
   const refresh = () => { qc.invalidateQueries({ queryKey: ["profiles"] }); qc.invalidateQueries({ queryKey: ["roles"] }); qc.invalidateQueries({ queryKey: ["user_permissions"] }); qc.invalidateQueries({ queryKey: ["client_user_links"] }); qc.invalidateQueries({ queryKey: ["admin_profile_emails"] }); };
   const createMutation = useMutation({ mutationFn: () => {
-    return invokeAdminUserAccess("create", form);
+    return invokeAdminUserAccess(processAccessAction(false, false, taskClientIds), { ...form, taskClientIds });
   }, onSuccess: () => { refresh(); setCreateOpen(false); setForm(defaults); toast.success("Acesso criado com sucesso."); }, onError: (e: any) => toast.error(e?.message ?? "Erro ao criar acesso") });
   const updateMutation = useMutation({ mutationFn: async () => {
     if (!editing) throw new Error("Usuário inválido.");
@@ -150,7 +166,9 @@ function UsersPage() {
         if (error) throw error;
       }
     }
-    return invokeAdminUserAccess("update", { userId: editing, role: form.role, permissions: form.permissions, clientId: form.clientId || null });
+    return invokeAdminUserAccess(processAccessAction(true, wasScoped.current, taskClientIds), {
+      userId: editing, role: form.role, permissions: form.permissions, clientId: form.clientId || null, taskClientIds,
+    });
   }, onSuccess: () => { refresh(); setEditing(null); toast.success("Acesso atualizado."); }, onError: (e: any) => toast.error(e?.message ?? "Erro ao atualizar acessos") });
   const setActive = useMutation({ mutationFn: async ({ userId, active }: { userId: string; active: boolean }) => {
     // Login de cliente (a RAG, nesta tela) precisa do bloqueio real de entrada.
@@ -179,15 +197,28 @@ function UsersPage() {
   const listedProfiles = useMemo(() => profiles.filter((p) => !managedInClients.has(p.id)), [profiles, managedInClients]);
   const activeProfiles = useMemo(() => listedProfiles.filter((p) => (p as any).is_active !== false), [listedProfiles]); const inactiveProfiles = useMemo(() => listedProfiles.filter((p) => (p as any).is_active === false), [listedProfiles]);
   const openEdit = async (id: string) => {
-    const role = (roles.find((r: { user_id: string; role: string }) => r.user_id === id)?.role ?? "collaborator") as Role;
+    const request = ++editRequest.current;
+    // Read the saved scope on every edit. A stale list must not reset an existing restriction.
+    const [access, category] = await Promise.all([
+      supabase.from("user_permissions" as any).select("*").eq("user_id", id).maybeSingle(),
+      supabase.from("user_roles").select("role").eq("user_id", id).single(),
+    ]);
+    if (request !== editRequest.current) return;
+    if (access.error || category.error || !category.data) {
+      toast.error("Não foi possível conferir os acessos atuais. Tente novamente.");
+      return;
+    }
+    const role = category.data.role as Role;
+    const saved = access.data as { permissions: string[]; task_client_ids?: string[] | null } | null;
+    const ids = readProcessClientIds(saved?.task_client_ids);
+    wasScoped.current = ids !== null;
     const profile = profiles.find((item) => item.id === id);
-    setForm({ ...defaults, fullName: profile?.full_name ?? "", email: profile ? emailFor(profile) ?? "" : "", role, permissions: permissionRows.find((p) => p.user_id === id)?.permissions ?? [], clientId: clientLinks.find((link) => link.user_id === id)?.client_id ?? "" });
+    setForm({ ...defaults, fullName: profile?.full_name ?? "", email: profile ? emailFor(profile) ?? "" : "", role, permissions: saved?.permissions ?? [], taskClientIds: ids, clientId: clientLinks.find((link) => link.user_id === id)?.client_id ?? "" });
     setEditing(id);
-    // Busca novamente no momento da abertura: evita que o campo fique vazio
-    // se a consulta protegida de e-mails ainda não terminou de carregar.
+    if (role !== "client") return;
     const { data, error } = await (supabase.rpc("admin_get_profile_emails") as any);
     const savedEmail = !error ? (data as { id: string; email: string | null }[] | null)?.find((item) => item.id === id)?.email : null;
-    if (savedEmail) setForm((current) => ({ ...current, email: savedEmail }));
+    if (savedEmail && request === editRequest.current) setForm((current) => ({ ...current, email: current.email || savedEmail }));
   };
   if (loading) return <div className="p-6 text-sm text-muted-foreground">Carregando…</div>; if (!isAdmin) return <Navigate to="/dashboard" />;
   const renderProfile = (p: any) => {
@@ -209,15 +240,19 @@ function UsersPage() {
           <h1 className="text-2xl font-bold tracking-tight">Usuários</h1>
           <p className="text-sm text-muted-foreground">Crie logins e defina os acessos de cada usuário.</p>
         </div>
-        <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+        <Dialog open={createOpen} onOpenChange={(open) => {
+          editRequest.current++;
+          if (open) { wasScoped.current = false; setForm(defaults); }
+          setCreateOpen(open);
+        }}>
           <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" /> Novo usuário</Button></DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-h-[94dvh] w-[96vw] max-w-xl grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-4 sm:p-6">
             <DialogHeader>
               <DialogTitle>Criar acesso</DialogTitle>
               <DialogDescription>O login e a senha abaixo dão acesso ao sistema conforme as permissões escolhidas.</DialogDescription>
             </DialogHeader>
-            <AccessForm value={form} onChange={setForm} includeCredentials />
-            <DialogFooter><Button disabled={createMutation.isPending} onClick={() => createMutation.mutate()}>{createMutation.isPending ? "Criando…" : "Criar acesso"}</Button></DialogFooter>
+            <div className="min-h-0 overflow-y-auto overscroll-contain px-1 py-1"><AccessForm value={form} onChange={setForm} includeCredentials /></div>
+            <DialogFooter><Button disabled={invalidScope || createMutation.isPending} onClick={() => createMutation.mutate()}>{createMutation.isPending ? "Criando…" : "Criar acesso"}</Button></DialogFooter>
           </DialogContent>
         </Dialog>
       </header>
@@ -253,14 +288,14 @@ function UsersPage() {
         </UserCategorySection>
       )}
 
-      <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
-        <DialogContent>
+      <Dialog open={!!editing} onOpenChange={(open) => { if (!open) { editRequest.current++; setEditing(null); } }}>
+        <DialogContent className="max-h-[94dvh] w-[96vw] max-w-xl grid-rows-[auto_minmax(0,1fr)_auto] overflow-hidden p-4 sm:p-6">
           <DialogHeader>
             <DialogTitle>{form.role === "client" ? "Editar acesso do portal" : "Definir acessos"}</DialogTitle>
             <DialogDescription>{form.role === "client" ? "Atualize os dados do responsável pelo acesso ao portal. Todas as alterações passam a valer imediatamente." : "Escolha a categoria e as áreas disponíveis no menu para este usuário."}</DialogDescription>
           </DialogHeader>
-          <AccessForm value={form} onChange={setForm} includeCredentials={form.role === "client"} passwordRequired={false} />
-          <DialogFooter><Button disabled={updateMutation.isPending} onClick={() => updateMutation.mutate()}>{updateMutation.isPending ? "Salvando…" : form.role === "client" ? "Salvar acesso" : "Salvar acessos"}</Button></DialogFooter>
+          <div className="min-h-0 overflow-y-auto overscroll-contain px-1 py-1"><AccessForm value={form} onChange={setForm} includeCredentials={form.role === "client"} passwordRequired={false} /></div>
+          <DialogFooter><Button disabled={invalidScope || updateMutation.isPending} onClick={() => updateMutation.mutate()}>{updateMutation.isPending ? "Salvando…" : form.role === "client" ? "Salvar acesso" : "Salvar acessos"}</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

@@ -20,7 +20,7 @@ function load(path, dependencies, globals = {}) {
   return exports;
 }
 
-function dataHooks(response) {
+function dataHooks(response, taskClientIds = null) {
   const queries = [];
   const supabase = {
     from(table) {
@@ -33,12 +33,20 @@ function dataHooks(response) {
     },
   };
   return { queries, hooks: load("../src/hooks/use-data.ts", {
-    react: { useEffect() {} },
+    react: { useEffect() {}, useMemo: (fn) => fn() },
+    "@/hooks/use-auth": { useAuth: () => ({ taskClientIds }) },
+    "@/lib/process-client-access": load("../src/lib/process-client-access.ts", {}),
     "@tanstack/react-query": { useQuery: (options) => options, useQueryClient() {} },
     "@/integrations/supabase/client": { supabase },
   }) };
 }
 
+test("task selection keeps only authorized clients even with linked or unassigned cached cards", () => {
+  const rows = [{ client_id: "a" }, { client_id: "b" }, { client_id: null }];
+  assert.deepEqual(dataHooks({}, ["b"]).hooks.useTasks().select(rows), [rows[1]]);
+  assert.equal(dataHooks({}, []).hooks.useTasks().select(rows).length, 0);
+  assert.equal(dataHooks({}).hooks.useTasks().select(rows), rows);
+});
 test("task/invoice query failures are surfaced, not presented as successful empty lists", async () => {
   const error = new Error("Database permission denied");
   const { hooks, queries } = dataHooks({ data: null, error });

@@ -2,6 +2,7 @@
  * Fonte única de autenticação e autorização da interface.
  * Expõe sessão, perfil, categoria (admin/colaborador/cliente) e permissões de navegação.
  */
+import { readProcessClientIds, type ProcessClientIds } from "@/lib/process-client-access";
 import { restrictedFinancePermission } from "@/lib/finance-access";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -26,6 +27,7 @@ interface AuthCtx {
   isClient: boolean;
   clientId: string | null;
   permissions: string[];
+  taskClientIds: ProcessClientIds;
   hasPermission: (permission: string) => boolean;
   loading: boolean;
   signOut: () => Promise<void>;
@@ -183,6 +185,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isCollaborator, setIsCollaborator] = useState(false);
   const [isClient, setIsClient] = useState(false);
   const [clientId, setClientId] = useState<string | null>(null);
+  const [taskClientIds, setTaskClientIds] = useState<ProcessClientIds>(null);
   const [permissions, setPermissions] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const loadedProfileUserId = useRef<string | null>(null);
@@ -224,9 +227,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .maybeSingle();
     setClientId(link?.client_id ?? null);
     const { data: access } = await (supabase.from("user_permissions") as any)
-      .select("permissions")
+      .select("*")
       .eq("user_id", uid)
       .maybeSingle();
+    setTaskClientIds(collaborator && !admin && !client ? readProcessClientIds(access?.task_client_ids) : null);
     setPermissions(admin ? previewPermissions : (access?.permissions ?? []));
     loadedProfileUserId.current = uid;
     loadingProfileUserId.current = null;
@@ -342,6 +346,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isClient,
         clientId,
         permissions,
+        taskClientIds,
         hasPermission,
         loading,
         signOut,

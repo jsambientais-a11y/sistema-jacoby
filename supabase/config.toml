@@ -9,3 +9,7 @@ additional_redirect_urls = ["https://ragcodebr.github.io/sistema-jacoby/"]
 enabled = true
 authorization_url_path = "/integracoes-chatgpt"
 allow_dynamic_registration = false
+
+# Private scheduler token validated before any RPC, independent of browser sessions.
+[functions.send-project-emails]
+verify_jwt = false

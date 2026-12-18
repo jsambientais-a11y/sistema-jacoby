@@ -987,6 +987,7 @@ export type Database = {
           id: string
           interruptions: number
           position: number
+          project_email_ready: boolean
           priority: Database["public"]["Enums"]["task_priority"] | null
           status: Database["public"]["Enums"]["task_status"] | null
           status_id: string | null
@@ -1013,6 +1014,7 @@ export type Database = {
           id?: string
           interruptions?: number
           position?: number
+          project_email_ready?: boolean
           priority?: Database["public"]["Enums"]["task_priority"] | null
           status?: Database["public"]["Enums"]["task_status"] | null
           status_id?: string | null
@@ -1039,6 +1041,7 @@ export type Database = {
           id?: string
           interruptions?: number
           position?: number
+          project_email_ready?: boolean
           priority?: Database["public"]["Enums"]["task_priority"] | null
           status?: Database["public"]["Enums"]["task_status"] | null
           status_id?: string | null

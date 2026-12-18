@@ -1,4 +1,4 @@
-/** Vínculo opcional entre um recebível do Financeiro e uma tarefa da Gestão de Projetos. */
+/** Vínculo opcional entre um recebível do Financeiro e uma tarefa da Gestão de Processos. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";

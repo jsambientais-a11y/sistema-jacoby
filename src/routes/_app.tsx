@@ -1,4 +1,5 @@
 import { createFileRoute, Outlet, Navigate, useRouterState } from "@tanstack/react-router";
+import { onlyProcesses } from "@/lib/process-client-access";
 import { useAuth } from "@/hooks/use-auth";
 import { OverduePayablesAlert } from "@/components/OverduePayablesAlert";
 import { AppShell } from "@/components/AppShell";
@@ -12,7 +13,7 @@ export const Route = createFileRoute("/_app")({
 });
 
 function AppLayout() {
-  const { user, loading, isClient, hasPermission } = useAuth();
+  const { user, loading, isClient, hasPermission, isAdmin, isCollaborator, permissions } = useAuth();
   const search = useRouterState({ select: (state) => state.location.search }) as { aba?: string; authorization_id?: string };
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const isIso = pathname === "/iso" || pathname.startsWith("/iso/");
@@ -40,6 +41,11 @@ function AppLayout() {
     );
   }
   if (!user) return <Navigate to="/auth" search={{ autorizacao: pathname === "/integracoes-chatgpt" ? search.authorization_id : undefined }} />;
+  if (isCollaborator && !isAdmin && !isClient) {
+    const inProcesses = pathname === "/tasks" || pathname.startsWith("/tasks/");
+    if (onlyProcesses(permissions) && !inProcesses) return <Navigate to="/tasks/kanban" replace />;
+    if (inProcesses && !hasPermission("tasks")) return <Navigate to="/dashboard" replace />;
+  }
   // O cliente começa pela consulta operacional e navega somente nas áreas do portal.
   if (isClient && isIso && clientIso.isPending)
     return <div className="p-8 text-sm">Verificando acesso ao ISO…</div>;

@@ -18,7 +18,7 @@ const expiredAdminSession =
   "Sua sessão na Jacoby expirou. Entre novamente com sua conta de administrador e tente de novo.";
 
 export async function invokeAdminUserAccess(
-  action: "create" | "update" | "impersonate_client",
+  action: "create" | "update" | "create_scoped" | "update_scoped" | "impersonate_client",
   data: Record<string, unknown>,
 ) {
   const { data: initial, error: sessionError } = await supabase.auth.getSession();
@@ -48,6 +48,9 @@ export async function invokeAdminUserAccess(
     const context = (error as { context?: Response }).context;
     if (context && typeof context.json === "function") {
       const payload = await context.json().catch(() => null);
+      if (action.endsWith("_scoped") && payload?.error === "Ação inválida.") {
+        throw new Error("O servidor ainda precisa da atualização de acesso por cliente. Nenhum acesso foi alterado.");
+      }
       if (payload?.error) throw new Error(payload.error);
     }
     throw error;

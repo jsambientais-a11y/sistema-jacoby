@@ -17,7 +17,7 @@ import {
 import { ptBR } from "date-fns/locale";
 import { ChevronLeft, ChevronRight, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useTasks, useClients, useSubtasks, useTaskCollaborators, type Task } from "@/hooks/use-data";
+import { useTasks, useTaskClients, useSubtasks, useTaskCollaborators, type Task } from "@/hooks/use-data";
 import { useAuth } from "@/hooks/use-auth";
 import { TaskFilters, applyTaskFilters, type TaskFilterValue } from "@/components/TaskFilters";
 import { TaskDialog } from "@/components/TaskDialog";
@@ -28,7 +28,7 @@ export const Route = createFileRoute("/_app/tasks/calendar")({
 
 function CalendarPage() {
   const { data: tasks = [] } = useTasks();
-  const { data: clients = [] } = useClients();
+  const { data: clients = [] } = useTaskClients();
   const { data: subtasks = [] } = useSubtasks();
   const { data: collaborators = [] } = useTaskCollaborators();
   const { user } = useAuth();

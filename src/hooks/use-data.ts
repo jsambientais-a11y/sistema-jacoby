@@ -1,4 +1,6 @@
-﻿import { useEffect } from "react";
+﻿import { useEffect, useMemo } from "react";
+import { useAuth } from "@/hooks/use-auth";
+import { permitsProcessClient } from "@/lib/process-client-access";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 
@@ -37,6 +39,7 @@ export interface Task {
   card_width: number | null;
   client_portal_visible: boolean;
   client_document_request: boolean;
+  project_email_ready?: boolean;
   client_document_requested_at?: string | null;
   client_document_submitted_at?: string | null;
   is_demo?: boolean;
@@ -149,8 +152,10 @@ export function useClientInvoices() {
 
 
 export function useTasks(refetchInterval: number | false = false) {
+  const { taskClientIds } = useAuth();
   return useQuery<Task[]>({
     queryKey: ["tasks"],
+    select: (rows) => taskClientIds ? rows.filter((t) => permitsProcessClient(taskClientIds, t.client_id)) : rows,
     refetchInterval,
     ...(refetchInterval ? { refetchOnMount: "always" as const } : {}),
     queryFn: async () => {
@@ -260,6 +265,16 @@ export function useClients() {
       return (data ?? []) as Client[];
     },
   });
+}
+
+// Os demais módulos conservam seus próprios seletores e permissões.
+export function useTaskClients() {
+  const { taskClientIds } = useAuth();
+  const result = useClients();
+  const data = useMemo(() => taskClientIds
+    ? result.data?.filter((c) => permitsProcessClient(taskClientIds, c.id))
+    : result.data, [result.data, taskClientIds]);
+  return { ...result, data };
 }
 
 export function useProfiles() {

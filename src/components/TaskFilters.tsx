@@ -21,7 +21,7 @@ import {
   Search,
 } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import { useClients, useColumns, useTaskProfiles } from "@/hooks/use-data";
+import { useTaskClients, useColumns, useTaskProfiles } from "@/hooks/use-data";
 
 import { dateFilterLabels, matchDateFilter, type DateFilter } from "@/lib/task-utils";
 
@@ -59,7 +59,7 @@ const DATE_OPTIONS: DateFilter[] = [
 ];
 
 export function TaskFilters({ filters, onChange, children }: { filters: Filters; onChange: (f: Filters) => void; children?: ReactNode }) {
-  const { data: clients } = useClients();
+  const { data: clients } = useTaskClients();
   const { data: profiles } = useTaskProfiles();
   const { data: columns = [] } = useColumns();
   const [clientsOpen, setClientsOpen] = useState(false);
