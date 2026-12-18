@@ -1,4 +1,4 @@
-export type ProcessStep = { title: string; notes: string | null; assigneeId: string | null; offsetDays: number | null };
+export type ProcessStep = { title: string; notes: string | null; assigneeId: string | null; assigneeIds?: string[]; offsetDays: number | null };
 export type ProcessTemplate = {
   id: string; name: string; title: string; description: string; priority: string | null;
   assigneeId: string | null; columnId: string | null; sourceTaskId: string | null;

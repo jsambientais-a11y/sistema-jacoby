@@ -1,3 +1,4 @@
+import { indexSubtaskAssignees } from "@/lib/subtask-assignees";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { format, isPast } from "date-fns";
@@ -64,24 +65,14 @@ function ListPage() {
     }
   }, [search.task, tasks, navigate]);
 
-  const subtaskAssigneeTaskIds = useMemo(() => {
-    const s = new Set<string>();
-    if (!user?.id) return s;
-    for (const st of subtasks as any[])
-      if (st.assignee_id === user.id && st.task_id) s.add(st.task_id);
-    return s;
-  }, [subtasks, user?.id]);
-
-  const subtaskAssigneeTaskIdsByUser = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const st of subtasks as any[]) {
-      if (!st.assignee_id || !st.task_id) continue;
-      const set = map.get(st.assignee_id) ?? new Set<string>();
-      set.add(st.task_id);
-      map.set(st.assignee_id, set);
-    }
-    return map;
-  }, [subtasks]);
+  const subtaskAssigneeTaskIdsByUser = useMemo(
+    () => indexSubtaskAssignees(subtasks),
+    [subtasks],
+  );
+  const subtaskAssigneeTaskIds = useMemo(
+    () => subtaskAssigneeTaskIdsByUser.get(user?.id ?? "") ?? new Set<string>(),
+    [subtaskAssigneeTaskIdsByUser, user?.id],
+  );
 
   const collaboratorTaskIds = useMemo(
     () => new Set(collaborators.filter((collaborator) => collaborator.collaborator_id === user?.id).map((collaborator) => collaborator.task_id)),

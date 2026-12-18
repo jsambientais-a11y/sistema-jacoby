@@ -1,3 +1,4 @@
+import { indexSubtaskAssignees } from "@/lib/subtask-assignees";
 /**
  * Gestão de Processos: Kanban, filtros, ordenação, arrastar/soltar e conclusão de tarefas.
  * Mantenha alterações de banco no hook de dados/migrations; esta tela orquestra a interface.
@@ -396,24 +397,14 @@ function KanbanPage() {
     if (typeof window !== "undefined") window.localStorage.setItem(minimalCardsStorageKey, String(next));
   };
 
-  const subtaskAssigneeTaskIds = useMemo(() => {
-    const s = new Set<string>();
-    if (!user?.id) return s;
-    for (const st of allSubtasks as any[])
-      if (st.assignee_id === user.id && st.task_id) s.add(st.task_id);
-    return s;
-  }, [allSubtasks, user?.id]);
-
-  const subtaskAssigneeTaskIdsByUser = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const st of allSubtasks as any[]) {
-      if (!st.assignee_id || !st.task_id) continue;
-      const set = map.get(st.assignee_id) ?? new Set<string>();
-      set.add(st.task_id);
-      map.set(st.assignee_id, set);
-    }
-    return map;
-  }, [allSubtasks]);
+  const subtaskAssigneeTaskIdsByUser = useMemo(
+    () => indexSubtaskAssignees(allSubtasks),
+    [allSubtasks],
+  );
+  const subtaskAssigneeTaskIds = useMemo(
+    () => subtaskAssigneeTaskIdsByUser.get(user?.id ?? "") ?? new Set<string>(),
+    [subtaskAssigneeTaskIdsByUser, user?.id],
+  );
 
   // Apply per-user column ordering (fallback to global position)
   const columns = useMemo(() => {

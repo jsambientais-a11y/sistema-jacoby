@@ -357,6 +357,7 @@ export interface Subtask {
   done: boolean;
   position: number;
   assignee_id: string | null;
+  assignee_ids: string[] | null;
   due_date: string | null;
   completed_at: string | null;
 }
@@ -382,15 +383,23 @@ export function useSubtasks() {
     };
   }, [qc]);
 
-  return useQuery({
+  return useQuery<Subtask[]>({
     queryKey: ["subtasks"],
     queryFn: async () => {
       const { data, error } = await supabase
         .from("subtasks")
-        .select("id, task_id, title, done, position, assignee_id, due_date, completed_at")
+        .select("id, task_id, title, done, position, assignee_id, assignee_ids, due_date, completed_at")
         .order("position");
+      // During the database rollout, keep old assignments visible in the filters.
+      if (error?.code === "42703" && error.message.includes("assignee_ids")) {
+        const legacy = await supabase.from("subtasks")
+          .select("id, task_id, title, done, position, assignee_id, due_date, completed_at")
+          .order("position");
+        if (legacy.error) throw legacy.error;
+        return legacy.data.map((step: Omit<Subtask, "assignee_ids">) => ({ ...step, assignee_ids: null }));
+      }
       if (error) throw error;
-      return (data ?? []) as Subtask[];
+      return data ?? [];
     },
   });
 }

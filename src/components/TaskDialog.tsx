@@ -1,3 +1,6 @@
+import { SubtaskAssigneePicker } from "@/components/SubtaskAssigneePicker";
+import { newSubtaskAssignment, subtaskAssigneeIds } from "@/lib/subtask-assignees";
+import { saveSubtaskAssignees } from "@/lib/save-subtask-assignees";
 import {
   createTaskUploadLock,
   uploadTaskAttachment,
@@ -46,7 +49,7 @@ interface Props {
   defaultColumnId?: string | null;
 }
 
-interface Subtask { id: string; title: string; done: boolean; position: number; due_date: string | null; assignee_id: string | null; notes: string | null; }
+interface Subtask { id: string; title: string; done: boolean; position: number; due_date: string | null; assignee_id: string | null; assignee_ids: string[] | null; notes: string | null; }
 interface SubtaskAttachment { id: string; subtask_id: string; file_name: string; storage_path: string; mime_type: string | null; size_bytes: number | null; }
 interface SubtaskDueChange { id: string; subtask_id: string; old_due_date: string | null; new_due_date: string | null; reason: string | null; created_at: string; }
 interface Comment { id: string; title: string | null; body: string; author_id: string; created_at: string; }
@@ -91,13 +94,14 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     setTemplateStepIds((ids) => ids.filter((_, i) => i !== index));
   };
   const applyTemplate = (model:ProcessTemplate) => {
-    setTemplateDraft({...structuredClone(model),steps:model.steps.map(step=>({...step,assigneeId:null,offsetDays:null}))});
+    setTemplateDraft({...structuredClone(model),steps:model.steps.map(step=>({...step,assigneeId:null,assigneeIds:[],offsetDays:null}))});
     setTemplateStepDates(model.steps.map(()=>""));
     setTitle(model.title);setDescription("");
     setPriority(model.priority as Task["priority"]);setStatus("todo");
     setColumnId(defaultColumnId || cols?.[0]?.id || "");
     setClientId(defaultClient);setDueDate("");setDueTime("");setCollaboratorIds([]);
     setAssigneeId(user?.id || "");
+    setNewSubtaskAssignees([]);
     setClientPortalVisible(false);setClientDocumentRequest(false);setRecurrenceEnabled(false);
   };
   const [title, setTitle] = useState("");
@@ -121,7 +125,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   const [subtasks, setSubtasks] = useState<Subtask[]>([]);
   const [newSubtask, setNewSubtask] = useState("");
   const [newSubtaskDue, setNewSubtaskDue] = useState("");
-  const [newSubtaskAssignee, setNewSubtaskAssignee] = useState<string>("");
+  const [newSubtaskAssignees, setNewSubtaskAssignees] = useState<string[]>([]);
 
   const [subDueChanges, setSubDueChanges] = useState<Record<string, SubtaskDueChange[]>>({});
   const [subDueOpen, setSubDueOpen] = useState<Record<string, boolean>>({});
@@ -142,7 +146,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
   const [previewAttachment, setPreviewAttachment] = useState<Attachment | null>(null);
   const canDeleteTask = !!currentTaskId && (!!isAdmin || !task || task.created_by === user?.id);
   const canDeleteSubtask = (subtask: Subtask) =>
-    !!isAdmin || subtask.assignee_id !== user?.id || task?.created_by === user?.id;
+    !!isAdmin || !subtaskAssigneeIds(subtask).includes(user?.id ?? "") || task?.created_by === user?.id;
 
   // Recurrence (only used on create)
   const [recurrenceEnabled, setRecurrenceEnabled] = useState(false);
@@ -172,7 +176,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       setCurrentTaskId(task.id);
       setNewSubtask("");
       setNewSubtaskDue("");
-      setNewSubtaskAssignee("");
+      setNewSubtaskAssignees([]);
       loadRelated(task.id);
     } else {
       setTitle(""); setDescription(""); setStatus("todo"); setPriority("medium");
@@ -182,7 +186,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
       setSubtasks([]); setComments([]); setAttachments([]); setNewCommentTitle(""); setNewComment(""); setOpenComments({});
       setNewSubtask("");
       setNewSubtaskDue("");
-      setNewSubtaskAssignee("");
+      setNewSubtaskAssignees([]);
       setRecurrenceEnabled(false);
       setRecurrenceDays([1, 2, 3, 4, 5]);
       setRecurrenceEnd("");
@@ -362,15 +366,14 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     if (!title) return true;
 
     const due = newSubtaskDue;
-    const assignee = newSubtaskAssignee;
     const position = subtasks.length;
     const { data, error } = await supabase.from("subtasks").insert({
       task_id: taskId,
       title,
       position,
       due_date: deadlineToIso(due),
-      assignee_id: assignee || null,
-    } as any).select("id, title, done, position, due_date, assignee_id, notes").single();
+      ...newSubtaskAssignment(newSubtaskAssignees),
+    }).select("*").single();
 
     if (error) {
       toast.error(error.message);
@@ -380,7 +383,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     setSubtasks((prev) => [...prev, data as Subtask]);
     setNewSubtask("");
     setNewSubtaskDue("");
-    setNewSubtaskAssignee("");
+    setNewSubtaskAssignees([]);
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["tasks"] }),
       qc.invalidateQueries({ queryKey: ["subtasks"] }),
@@ -410,9 +413,17 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         if (!(await commitPendingSubtask(existingTaskId))) return;
       } else if (templateDraft) {
         const taskId=crypto.randomUUID();
-        const rows=instantiateProcessSteps(templateDraft,taskId,dueDate,true,()=>crypto.randomUUID()).map((row,index)=>({...row,due_date:deadlineToIso(templateStepDates[index] || "")}));
-        if (newSubtask.trim()) rows.push({id:crypto.randomUUID(),task_id:taskId,title:newSubtask.trim(),notes:null,done:false,position:rows.length,assignee_id:newSubtaskAssignee || null,due_date:deadlineToIso(newSubtaskDue)});
-        const knownPeople=new Set((profiles||[]).map(profile=>profile.id));
+        const rows = instantiateProcessSteps(templateDraft, taskId, dueDate, true, () => crypto.randomUUID())
+          .map((row, index) => ({
+            ...row,
+            ...newSubtaskAssignment(templateDraft.steps[index].assigneeIds),
+            due_date: deadlineToIso(templateStepDates[index] || ""),
+          }));
+        if (newSubtask.trim()) rows.push({
+          id: crypto.randomUUID(), task_id: taskId, title: newSubtask.trim(), notes: null,
+          done: false, position: rows.length, due_date: deadlineToIso(newSubtaskDue),
+          ...newSubtaskAssignment(newSubtaskAssignees),
+        });
         const created = await insertDraft(authenticated.client, {
           id: taskId,
           ...payload,
@@ -423,7 +434,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
         if(created.error)throw created.error;
         try {
           if(rows.length) {
-            const inserted=await authenticated.client.from("subtasks").insert(rows.map(row=>({...row,assignee_id:row.assignee_id && knownPeople.has(row.assignee_id) ? row.assignee_id : null})));
+            const inserted=await authenticated.client.from("subtasks").insert(rows);
             if(inserted.error)throw inserted.error;
           }
           await syncCollaborators(taskId);
@@ -535,9 +546,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     if (!newSubtask.trim()) return;
     if (!(currentTaskIdRef.current ?? currentTaskId) && templateDraft) {
       // Novo processo a partir de modelo: a etapa entra no roteiro e só é gravada ao salvar.
-      setTemplateDraft({ ...templateDraft, steps: [...templateDraft.steps, { title: newSubtask.trim(), notes: null, assigneeId: newSubtaskAssignee || null, offsetDays: null }] });
+      setTemplateDraft({ ...templateDraft, steps: [...templateDraft.steps, { title: newSubtask.trim(), notes: null, assigneeId: newSubtaskAssignees[0] ?? null, assigneeIds: newSubtaskAssignees, offsetDays: null }] });
       setTemplateStepDates((dates) => [...templateDraft.steps.map((_, i) => dates[i] || ""), newSubtaskDue]);
-      setNewSubtask(""); setNewSubtaskDue(""); setNewSubtaskAssignee("");
+      setNewSubtask(""); setNewSubtaskDue(""); setNewSubtaskAssignees([]);
       return;
     }
     const tid = await ensureTask();
@@ -580,12 +591,13 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
     setSubDueOpen(prev => ({ ...prev, [subtaskId]: willOpen }));
     if (willOpen && !subDueChanges[subtaskId]) await loadSubDueChanges(subtaskId);
   };
-  const updateSubtaskAssignee = async (st: Subtask, value: string) => {
-    const next = value === "none" ? null : value;
-    const { error } = await (supabase.from("subtasks") as any).update({ assignee_id: next }).eq("id", st.id);
-    if (error) return toast.error(error.message);
-    setSubtasks(subtasks.map(s => s.id === st.id ? { ...s, assignee_id: next } : s));
+  const updateSubtaskAssignees = async (step: Subtask, ids: string[]) => {
+    const saved = await saveSubtaskAssignees(step, ids);
+    setSubtasks((current) => current.map((item) => item.id === step.id ? { ...item, ...saved } : item));
+    void qc.invalidateQueries({ queryKey: ["subtasks"] });
+    void qc.invalidateQueries({ queryKey: ["tasks"] });
   };
+
   const updateSubtaskNotes = async (st: Subtask, notes: string) => {
     const next = notes.trim() || null;
     if (next === (st.notes ?? null)) return;
@@ -1052,7 +1064,21 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                     />
                     <div className="grid grid-cols-1 gap-2 pl-12 sm:grid-cols-2">
                       <div className="space-y-1"><Label className="text-xs">Prazo da etapa</Label><Input type="date" aria-label={`Prazo da etapa ${index + 1}`} value={templateStepDates[index] || ""} onChange={event => setTemplateStepDates(dates => templateDraft.steps.map((_, i) => i === index ? event.target.value : dates[i] || ""))} /></div>
-                      <div className="space-y-1"><Label className="text-xs">Responsável da etapa</Label><Select value={step.assigneeId || "none"} onValueChange={value => setTemplateDraft({ ...templateDraft, steps: templateDraft.steps.map((item, i) => i === index ? { ...item, assigneeId: value === "none" ? null : value } : item) })}><SelectTrigger aria-label={`Responsável da etapa ${index + 1}`}><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Definir depois</SelectItem>{profiles?.map(profile => <SelectItem key={profile.id} value={profile.id}>{profile.full_name || profile.email}</SelectItem>)}</SelectContent></Select></div>
+                      <div className="min-w-0 space-y-1">
+                        <Label className="text-xs">Responsáveis da etapa</Label>
+                        <SubtaskAssigneePicker
+                          label={"Responsáveis da etapa " + (index + 1)}
+                          profiles={profiles}
+                          clientId={clientId}
+                          value={step.assigneeIds ?? []}
+                          onChange={(ids) => setTemplateDraft({
+                            ...templateDraft,
+                            steps: templateDraft.steps.map((item, i) => i === index
+                              ? { ...item, assigneeId: ids[0] ?? null, assigneeIds: ids }
+                              : item),
+                          })}
+                        />
+                      </div>
                     </div>
                   </div>
                 )}
@@ -1069,7 +1095,10 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                   const history = subDueChanges[s.id] ?? [];
                   const expanded = subExpanded[s.id];
                   const files = subAttachments[s.id] ?? [];
-                  const assignee = profiles?.find(p => p.id === s.assignee_id);
+                  const assignees = subtaskAssigneeIds(s).map((id) => {
+                    const person = profiles?.find((profile) => profile.id === id);
+                    return person?.full_name || person?.email || "Acesso indisponível";
+                  });
                   return (
                     <div className={`group/sub space-y-1.5 rounded-md border bg-muted/30 px-2 py-2 transition-shadow ${isDragging ? "bg-background shadow-lg ring-1 ring-primary/40" : ""}`}>
                       <div className="flex items-start gap-2">
@@ -1109,9 +1138,10 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                             textClassName="text-xs leading-snug"
                           />
                         </div>
-                        {assignee && (
-                          <span className="mt-0.5 shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                            {assignee.full_name || assignee.email}
+                        {assignees.length > 0 && (
+                          <span title={assignees.join(", ")} className="mt-0.5 flex max-w-[32%] shrink-0 gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                            <span className="truncate">{assignees[0]}</span>
+                            {assignees.length > 1 && <span>+{assignees.length - 1}</span>}
                           </span>
                         )}
                         <div className="flex shrink-0 items-center opacity-60 transition group-hover/sub:opacity-100 focus-within:opacity-100">
@@ -1119,7 +1149,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                             <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => setNotesEditingId(s.id)} title="Adicionar descrição" aria-label="Adicionar descrição"><AlignLeft className="h-3.5 w-3.5" /></Button>
                           )}
                           <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => startEditSubtaskTitle(s)} title="Editar título" aria-label="Editar título"><Pencil className="h-3.5 w-3.5" /></Button>
-                          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => toggleSubExpanded(s.id)} title="Responsável e arquivos" aria-label="Responsável e arquivos">
+                          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={() => toggleSubExpanded(s.id)} title="Responsáveis e arquivos" aria-label="Responsáveis e arquivos">
                             {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                           </Button>
                           {canDeleteSubtask(s) && (
@@ -1170,14 +1200,14 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                       {expanded && (
                         <div className="ml-[3.25rem] space-y-2 border-l pl-3">
                           <div className="space-y-1">
-                            <Label className="text-[10px] text-muted-foreground">Responsável</Label>
-                            <Select value={s.assignee_id || "none"} onValueChange={(v) => updateSubtaskAssignee(s, v)}>
-                              <SelectTrigger className="h-8"><SelectValue placeholder="Ninguém" /></SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="none">Ninguém</SelectItem>
-                                {profiles?.map(p => <SelectItem key={p.id} value={p.id}>{p.full_name || p.email}</SelectItem>)}
-                              </SelectContent>
-                            </Select>
+                            <Label className="text-[10px] text-muted-foreground">Responsáveis da etapa</Label>
+                            <SubtaskAssigneePicker
+                              label={"Responsáveis de " + s.title}
+                              profiles={profiles}
+                              clientId={task ? task.client_id : clientId}
+                              value={subtaskAssigneeIds(s)}
+                              onChange={(ids) => updateSubtaskAssignees(s, ids)}
+                            />
                           </div>
                           <div className="space-y-1">
                             <Label className="text-[10px] text-muted-foreground">Arquivos</Label>
@@ -1213,16 +1243,17 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                 <div className="flex flex-wrap gap-2">
                   <Input placeholder="Nova subtarefa" value={newSubtask} onChange={(e) => setNewSubtask(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addSubtask()} className="min-w-[180px] flex-1" />
                   <Input type="date" value={newSubtaskDue} onChange={(e) => setNewSubtaskDue(e.target.value)} className="w-52" title="Prazo (opcional)" />
-                  <Select value={newSubtaskAssignee || "none"} onValueChange={(v) => setNewSubtaskAssignee(v === "none" ? "" : v)}>
-                    <SelectTrigger className="w-44" title="Responsável (opcional)"><SelectValue placeholder="Responsável" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">Sem responsável</SelectItem>
-                      {profiles?.map(p => <SelectItem key={p.id} value={p.id}>{p.full_name || p.email}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
+                  <SubtaskAssigneePicker
+                    label="Responsáveis da nova subtarefa"
+                    profiles={profiles}
+                    clientId={clientId}
+                    value={newSubtaskAssignees}
+                    onChange={setNewSubtaskAssignees}
+                    className="w-48 max-w-full"
+                  />
                   <Button onClick={addSubtask} size="icon"><Plus className="h-4 w-4" /></Button>
                 </div>
-                <p className="text-[11px] text-muted-foreground">Arraste pela alça ⋮⋮ para reordenar. Clique no título ou na descrição para editar (Enter salva, Esc cancela). A seta abre responsável e arquivos.</p>
+                <p className="text-[11px] text-muted-foreground">Arraste pela alça ⋮⋮ para reordenar. Clique no título ou na descrição para editar (Enter salva, Esc cancela). A seta abre os responsáveis e arquivos de cada etapa.</p>
 
               </TabsContent>
 

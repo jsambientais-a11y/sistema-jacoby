@@ -1,3 +1,6 @@
+import { SubtaskAssigneePicker } from "@/components/SubtaskAssigneePicker";
+import { subtaskAssigneeIds } from "@/lib/subtask-assignees";
+import { saveSubtaskAssignees } from "@/lib/save-subtask-assignees";
 import { createTaskUploadLock, uploadTaskAttachment, uploadTaskAttachmentBatch } from "@/lib/task-attachments";
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -82,6 +85,7 @@ interface Subtask {
   due_date: string | null;
   completed_at: string | null;
   assignee_id: string | null;
+  assignee_ids: string[] | null;
   notes: string | null;
 }
 
@@ -188,7 +192,7 @@ export function TaskCard({
   const [notesEditingId, setNotesEditingId] = useState<string | null>(null);
   const subtaskTitleCancelled = useRef(false);
   const canDeleteSubtask = (subtask: Subtask) =>
-    !!isAdmin || subtask.assignee_id !== user?.id || task.created_by === user?.id;
+    !!isAdmin || !subtaskAssigneeIds(subtask).includes(user?.id ?? "") || task.created_by === user?.id;
   const [newSubtask, setNewSubtask] = useState("");
   const [addingSubtask, setAddingSubtask] = useState(false);
   const [commentSubtaskDraft, setCommentSubtaskDraft] = useState<Record<string, string>>({});
@@ -290,7 +294,7 @@ export function TaskCard({
     (async () => {
       const [{ data: links }, { data: subs }, { data: notes }] = await Promise.all([
         supabase.from("task_tag_links").select("tag_id").eq("task_id", task.id),
-        supabase.from("subtasks").select("id, task_id, title, done, position, comment_id, due_date, completed_at, assignee_id, notes").eq("task_id", task.id).order("position"),
+        supabase.from("subtasks").select("*").eq("task_id", task.id).order("position"),
         supabase.from("comments").select("id, task_id, title, body, created_at, position").eq("task_id", task.id).order("position", { ascending: true }).order("created_at", { ascending: true }),
       ]);
       if (cancelled) return;
@@ -591,7 +595,7 @@ export function TaskCard({
     const { data, error } = await supabase
       .from("subtasks")
       .insert({ task_id: task.id, title, position: siblings.length, comment_id: commentId, due_date: dueOverride ?? null })
-      .select("id, task_id, title, done, position, comment_id, due_date, completed_at, assignee_id, notes")
+      .select("*")
       .single();
     if (error) { toast.error(error.message); return; }
     setSubtasks((c) => [...c, data as Subtask]);
@@ -654,14 +658,12 @@ export function TaskCard({
     await applySubtaskDue(s, next);
   };
 
-  const updateSubtaskAssignee = async (s: Subtask, value: string) => {
-    const next = value === "none" ? null : value;
-    if (next === s.assignee_id) return;
-    setSubtasks((c) => c.map((x) => (x.id === s.id ? { ...x, assignee_id: next } : x)));
-    const { error } = await supabase.from("subtasks").update({ assignee_id: next }).eq("id", s.id);
-    if (error) toast.error(error.message);
+  const updateSubtaskAssignees = async (step: Subtask, ids: string[]) => {
+    const saved = await saveSubtaskAssignees(step, ids);
+    setSubtasks((current) => current.map((item) => item.id === step.id ? { ...item, ...saved } : item));
+    void qc.invalidateQueries({ queryKey: ["subtasks"] });
+    void qc.invalidateQueries({ queryKey: ["tasks"] });
   };
-
 
   const updateSubtaskNotes = async (s: Subtask, notes: string) => {
     const next = notes.trim() || null;
@@ -1259,10 +1261,13 @@ export function TaskCard({
                         onApply={(iso) => void updateSubtaskDue(s, iso)}
                         onClear={() => void updateSubtaskDue(s, "")}
                       />
-                      <SubtaskAssigneePopover
+                      <SubtaskAssigneePicker
+                        compact
+                        label={"Responsáveis de " + s.title}
                         profiles={profiles}
-                        value={s.assignee_id}
-                        onChange={(v) => void updateSubtaskAssignee(s, v)}
+                        clientId={task.client_id}
+                        value={subtaskAssigneeIds(s)}
+                        onChange={(ids) => updateSubtaskAssignees(s, ids)}
                       />
 
                     </div>
@@ -1846,77 +1851,6 @@ function PopoverField({ label, children }: { label: string; children: React.Reac
       <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
       {children}
     </div>
-  );
-}
-
-function SubtaskAssigneePopover({
-  profiles,
-  value,
-  onChange,
-}: {
-  profiles: Profile[];
-  value: string | null;
-  onChange: (v: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const current = profiles.find((p) => p.id === value) ?? null;
-  const label = current ? (current.full_name || current.email || "Responsável") : "Atribuir";
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button
-          type="button"
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => { e.stopPropagation(); setOpen(true); }}
-          className={cn(
-            "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium leading-none ring-1 transition",
-            current
-              ? "bg-primary/10 text-primary ring-primary/30 hover:bg-primary/15"
-              : "bg-muted text-muted-foreground ring-border hover:bg-muted/70",
-          )}
-          title={current ? `Responsável: ${label}` : "Atribuir responsável"}
-        >
-          <UserIcon className="h-2.5 w-2.5" />
-          <span className="max-w-[100px] truncate">{label}</span>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent
-        className="w-56 p-1"
-        onPointerDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          onClick={() => { onChange("none"); setOpen(false); }}
-          className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted"
-        >
-          <span className="grid h-5 w-5 place-items-center rounded-full bg-muted text-[10px]">—</span>
-          Ninguém
-        </button>
-        <div className="my-1 h-px bg-border" />
-        <div className="max-h-56 overflow-y-auto">
-          {profiles.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => { onChange(p.id); setOpen(false); }}
-              className={cn(
-                "flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-muted",
-                value === p.id && "bg-primary/10 text-primary",
-              )}
-            >
-              <Avatar className="h-5 w-5">
-                <AvatarImage src={p.avatar_url || undefined} alt={p.full_name || p.email || "Usuário"} />
-                <AvatarFallback className="text-[9px]">
-                  {(p.full_name || p.email || "?").slice(0, 1).toUpperCase()}
-                </AvatarFallback>
-              </Avatar>
-              <span className="min-w-0 flex-1 truncate">{p.full_name || p.email}</span>
-            </button>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
   );
 }
 

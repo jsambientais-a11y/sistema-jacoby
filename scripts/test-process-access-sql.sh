@@ -17,4 +17,5 @@ psql -X -q -h "$dir" -p 55439 -U "$(id -un)" -d postgres -v ON_ERROR_STOP=1 \
   -f supabase/migrations/20260926181500_restore_client_portal_links_after_demo_isolation.sql \
   -f supabase/migrations/20261218180000_project_email_notifications.sql \
   -f supabase/migrations/20261218193000_process_client_access.sql \
-  -f tests/sql/process-access.sql
+  -f tests/sql/process-access.sql \
+  -f tests/sql/subtask-assignees.sql

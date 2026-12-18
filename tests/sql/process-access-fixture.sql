@@ -16,7 +16,7 @@ create function public.has_role(uuid, public.app_role) returns boolean language 
 $$;
 create function public.can_view_task(_task_id uuid) returns boolean language sql as $$ select false $$;
 create function public.has_app_permission(text) returns boolean language sql stable security definer as $$
-  select exists(select from public.user_permissions where user_id=auth.uid() and $1=any(permissions))
+  select public.has_role(auth.uid(),'admin') or exists(select from public.user_permissions where user_id=auth.uid() and $1=any(permissions))
 $$;
 create table public.task_collaborators(task_id uuid, collaborator_id uuid);
 create table public.subtasks(id uuid, task_id uuid, assignee_id uuid);

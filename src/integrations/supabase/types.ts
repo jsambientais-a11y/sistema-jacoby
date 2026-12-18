@@ -542,6 +542,7 @@ export type Database = {
           id: string
           is_read: boolean
           task_id: string | null
+          subtask_id: string | null
           title: string
           type: string
           user_id: string
@@ -552,6 +553,7 @@ export type Database = {
           id?: string
           is_read?: boolean
           task_id?: string | null
+          subtask_id?: string | null
           title: string
           type: string
           user_id: string
@@ -562,11 +564,19 @@ export type Database = {
           id?: string
           is_read?: boolean
           task_id?: string | null
+          subtask_id?: string | null
           title?: string
           type?: string
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "notifications_subtask_id_fkey"
+            columns: ["subtask_id"]
+            isOneToOne: false
+            referencedRelation: "subtasks"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "notifications_task_id_fkey"
             columns: ["task_id"]
@@ -704,6 +714,7 @@ export type Database = {
       subtasks: {
         Row: {
           assignee_id: string | null
+          assignee_ids: string[] | null
           comment_id: string | null
           completed_at: string | null
           created_at: string
@@ -717,6 +728,7 @@ export type Database = {
         }
         Insert: {
           assignee_id?: string | null
+          assignee_ids?: string[] | null
           comment_id?: string | null
           completed_at?: string | null
           created_at?: string
@@ -730,6 +742,7 @@ export type Database = {
         }
         Update: {
           assignee_id?: string | null
+          assignee_ids?: string[] | null
           comment_id?: string | null
           completed_at?: string | null
           created_at?: string
@@ -1164,6 +1177,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      eligible_subtask_assignees: {
+        Args: { _client_id: string | null }
+        Returns: string[]
+      }
       submit_client_document_request: {
         Args: { target_task_id: string };
         Returns: string;
