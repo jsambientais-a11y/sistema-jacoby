@@ -1,7 +1,9 @@
-import { buildWasteResidueReport } from "@/lib/waste-residue-report";
+import { buildWasteResidueReport, type ReportCategory } from "@/lib/waste-residue-report";
+import { ResidueValueSummary, ReportCategorySelect } from "@/components/ResidueValueSummary";
+import { useWasteReportValues } from "@/hooks/use-waste-report-values";
 import { ResidueReportExport } from "@/components/ResidueReportExport";
 /** Cadastros do cliente alimentam diretamente o demonstrativo mensal. */
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, FilePlus2, Info, Package, Pencil, Scale, Trash2, Truck, Undo2 } from "lucide-react";
 import { toast } from "sonner";
@@ -149,6 +151,7 @@ type Report = {
   status: "draft" | "published";
 };
 type Movement = {
+  report_id?: string;
   id: string;
   waste_residue_id: string | null;
   branch_id: string | null;
@@ -1419,7 +1422,7 @@ export function WasteManagementModule({ portal = false }: { portal?: boolean }) 
         : catalogTab === "configuracoes"
           ? "Configurações de movimentação"
           : "Gestão de Resíduos";
-  if (loading || (isClient && !linked))
+  if (loading || (isClient && (!linked || linked !== clientId)))
     return <div className="p-6 text-sm text-muted-foreground">Carregando o portal do cliente…</div>;
   if (!isClient && !canConfigureMovements && (!requestedCatalogTab || requestedCatalogTab === "configuracoes" || requestedCatalogTab === "faturamento")) return <div className="p-6 text-sm text-muted-foreground">Acesso restrito. Use Boletim de Medição para o trabalho operacional.</div>;
   // Mantém o faturamento legado intocado: a versão 2 possui componente e tabelas próprios.
@@ -1582,6 +1585,7 @@ export function WasteManagementModule({ portal = false }: { portal?: boolean }) 
         )}
         <TabsContent value="painel" className="space-y-4">
           <AnnualWasteReport
+            clientId={clientId}
             key={clientId}
             sourceLoading={!clientId || reportsLoading || historyLoading || bulletinMovesLoading || branchesLoading || residuesLoading}
             sourceError={Boolean(reportsError || historyError || bulletinMovesError || branchesError || residuesError)}
@@ -2913,32 +2917,74 @@ function Metric({ title, value, icon }: { title: string; value: string; icon: Re
   );
 }
 function AnnualWasteReport({
-  moves, branches, residues, clientName, year, month, onYear, onMonth, sourceLoading = false, sourceError = false,
+  clientId,
+  moves,
+  branches,
+  residues,
+  clientName,
+  year,
+  month,
+  onYear,
+  onMonth,
+  sourceLoading = false,
+  sourceError = false,
 }: {
-  moves: Movement[]; branches: Branch[]; residues: Residue[]; clientName: string;
-  year: string; month: string; onYear: (value: string) => void; onMonth: (value: string) => void;
-  sourceLoading?: boolean; sourceError?: boolean;
+  clientId: string;
+  moves: Movement[];
+  branches: Branch[];
+  residues: Residue[];
+  clientName: string;
+  year: string;
+  month: string;
+  onYear: (value: string) => void;
+  onMonth: (value: string) => void;
+  sourceLoading?: boolean;
+  sourceError?: boolean;
 }) {
   const reportRef = useRef<HTMLDivElement>(null);
   const [selectedBranch, setSelectedBranch] = useState("all");
   const [selectedResidue, setSelectedResidue] = useState("all");
-  const model = useMemo(() => buildWasteResidueReport(moves, branches, residues, {
-    year, month, branch: selectedBranch, residue: selectedResidue,
-  }), [moves, branches, residues, year, month, selectedBranch, selectedResidue]);
-  const years = Array.from(new Set([year, ...model.years])).sort().reverse();
+  const [category, setCategory] = useState<ReportCategory>("all");
+  const prices = useWasteReportValues(clientId);
+  const onlyCharges = category === "services" || category === "rental";
+  const buildReport = useCallback(
+    (reportCategory: ReportCategory) =>
+      buildWasteResidueReport(
+        moves,
+        branches,
+        residues,
+        {
+          year,
+          month,
+          branch: selectedBranch,
+          residue: selectedResidue,
+          category: reportCategory,
+        },
+        prices.data,
+      ),
+    [moves, branches, residues, year, month, selectedBranch, selectedResidue, prices.data],
+  );
+  const model = useMemo(() => buildReport(category), [buildReport, category]);
+  const years = Array.from(new Set([year, ...model.years]))
+    .sort()
+    .reverse();
   const residueData = model.summary;
   const monthlyData = model.monthly;
-  const periodLabel = `${model.period} · ${model.branchLabel} · ${model.residueLabel}`;
-  const days = Array.from(new Set(model.rows.map(item => item.date))).sort().reverse().map(date => {
-    const rows = model.rows.filter(item => item.date === date);
-    const units = Array.from(new Set(rows.map(item => item.branch))).map(name => ({
-      name, weight: rows.filter(item => item.branch === name).reduce((sum,item) => sum + item.kg, 0),
-    }));
-    return {date, units, total: units.reduce((sum,item) => sum + item.weight, 0)};
-  });
+  const periodLabel = [model.period, model.branchLabel, model.categoryLabel, category === "services" ? null : model.residueLabel].filter(Boolean).join(" · ");
+  const days = Array.from(new Set(model.rows.map((item) => item.date)))
+    .sort()
+    .reverse()
+    .map((date) => {
+      const rows = model.rows.filter((item) => item.date === date);
+      const units = Array.from(new Set(rows.map((item) => item.branch))).map((name) => ({
+        name,
+        weight: rows.filter((item) => item.branch === name).reduce((sum, item) => sum + item.kg, 0),
+      }));
+      return { date, units, total: units.reduce((sum, item) => sum + item.weight, 0) };
+    });
   return (
     <>
-      <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+      <Card className="grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
         <Field label="Ano">
           <Select value={year} onValueChange={onYear}>
             <SelectTrigger>
@@ -2973,38 +3019,91 @@ function AnnualWasteReport({
             </SelectContent>
           </Select>
         </Field>
-        <Field label="Filial ou pátio"><Select value={selectedBranch} onValueChange={setSelectedBranch}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos os pátios e filiais</SelectItem>{model.branchOptions.map(item => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select></Field>
-        <Field label="Resíduo"><Select value={selectedResidue} onValueChange={setSelectedResidue}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="all">Todos os resíduos</SelectItem>{model.residueOptions.map(name => <SelectItem key={name} value={name}>{name}</SelectItem>)}</SelectContent></Select></Field>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 sm:col-span-2 lg:col-span-4"><p className="text-xs text-muted-foreground">O PDF inclui o resumo e as movimentações dos filtros selecionados. As variações de madeira são agrupadas.</p><ResidueReportExport clientName={clientName} report={model} loading={sourceLoading} error={sourceError} /></div>
+        <Field label="Filial ou pátio">
+          <Select value={selectedBranch} onValueChange={setSelectedBranch}>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Todos os pátios e filiais</SelectItem>
+              {model.branchOptions.map((item) => (
+                <SelectItem key={item.id} value={item.id}>
+                  {item.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <ReportCategorySelect value={category} onChange={(value) => {
+          setCategory(value);
+          if (value === "services") setSelectedResidue("all");
+        }} />
+        <Field label="Resíduo">
+          <Select value={selectedResidue} onValueChange={setSelectedResidue} disabled={category === "services"}>
+            <SelectTrigger>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Todos os resíduos</SelectItem>
+              {model.residueOptions.map((name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3 sm:col-span-2 lg:col-span-5">
+          <p className="text-xs text-muted-foreground">
+            Escolha a categoria e os dados que deseja incluir no PDF.
+          </p>
+          <ResidueReportExport
+            key={[clientId,category,year,month,selectedBranch,selectedResidue].join("|")}
+            buildReport={buildReport}
+            clientName={clientName}
+            report={model}
+            loading={sourceLoading || prices.isFetching}
+            error={sourceError || prices.isError}
+          />
+        </div>
       </Card>
-      {sourceError && <Card className="p-4 text-sm text-destructive" role="alert">Não foi possível carregar todos os dados. Atualize a página antes de gerar o relatório.</Card>}
-      {sourceLoading && <p role="status" className="text-sm text-muted-foreground">Carregando os dados do relatório…</p>}
+      {(sourceError || prices.isError) && (
+        <Card className="p-4 text-sm text-destructive" role="alert">
+          Não foi possível carregar todos os dados. Atualize a página antes de gerar o relatório.
+        </Card>
+      )}
+      {(sourceLoading || prices.isFetching) && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Carregando os dados do relatório…
+        </p>
+      )}
       <div ref={reportRef} className="space-y-4 bg-background p-1">
         <div className="rounded-lg border border-primary/20 bg-primary/5 p-4">
           <p className="text-sm text-primary">Relatório de gestão de resíduos</p>
           <h2 className="text-xl font-bold">{clientName}</h2>
           <p className="text-sm text-muted-foreground">{periodLabel}</p>
         </div>
-        <div className="grid gap-3 sm:grid-cols-3"><Metric title="Peso movimentado" value={`${n(model.totalKg)} kg`} icon={<Scale className="h-4 w-4" />} /><Metric title="Movimentações" value={String(model.rows.length)} icon={<Truck className="h-4 w-4" />} /><Metric title="Tipos de resíduo" value={String(model.summary.length)} icon={<Package className="h-4 w-4" />} /></div>
-        <Suspense fallback={<div className="h-64 rounded-lg border bg-card" />}>
+        {!onlyCharges && <div className="grid gap-3 sm:grid-cols-3">
+          <Metric
+            title="Peso movimentado"
+            value={`${n(model.totalKg)} kg`}
+            icon={<Scale className="h-4 w-4" />}
+          />
+          <Metric
+            title="Movimentações"
+            value={String(model.rows.length)}
+            icon={<Truck className="h-4 w-4" />}
+          />
+          <Metric
+            title="Resíduos movimentados"
+            value={String(model.summary.filter((entry) => entry.count > 0).length)}
+            icon={<Package className="h-4 w-4" />}
+          />
+        </div>}
+        {prices.isSuccess && !sourceLoading && !sourceError && <ResidueValueSummary report={model} />}
+        {!onlyCharges && !!days.length && <Suspense fallback={<div className="h-64 rounded-lg border bg-card" />}>
           <WasteReportCharts residueData={residueData} monthlyData={monthlyData} formatWeight={n} />
-        </Suspense>
-        <Card className="p-4">
-          <h2 className="font-semibold">Resumo dos resíduos</h2>
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {residueData.map((item) => (
-              <div key={item.name} className="rounded-md bg-muted/50 p-3">
-                <strong className="block">{item.name}</strong>
-                <span className="text-sm text-primary">{n(item.kg)} kg</span>
-              </div>
-            ))}
-            {!residueData.length && (
-              <p className="text-sm text-muted-foreground">
-                Nenhum resíduo movimentado no período.
-              </p>
-            )}
-          </div>
-        </Card>
+        </Suspense>}
       </div>
       <div className="space-y-3">
         {days.map((day) => (
@@ -3027,11 +3126,6 @@ function AnnualWasteReport({
             </div>
           </Card>
         ))}
-        {!days.length && (
-          <Card className="p-8 text-center text-muted-foreground">
-            Nenhuma movimentação encontrada no período selecionado.
-          </Card>
-        )}
       </div>
     </>
   );

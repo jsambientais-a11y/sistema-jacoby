@@ -25,7 +25,7 @@ const resolvedSource = source.replace(
 const { outputText } = ts.transpileModule(resolvedSource, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 });
-async function invoke(locked, body) {
+async function invoke(locked, body, method = "POST") {
   let admins = 0;
   const oldDeno = globalThis.Deno,
     oldClient = globalThis.__billingLockClient;
@@ -55,7 +55,7 @@ async function invoke(locked, body) {
     );
     const response = await module.default.fetch(
       new Request("https://example.invalid", {
-        method: "POST",
+        method,
         headers: { Authorization: "Bearer test" },
         body: JSON.stringify(body),
       }),
@@ -72,6 +72,19 @@ test("restricted user cannot send a cycle, a delivery or a whole queue through s
     assert.equal(response.status, 403);
     assert.equal(admins, 0);
   }
+});
+test("restricted user cannot request a JS-only copy", async () => {
+  const { response, admins } = await invoke(
+    true,
+    {
+      cycleId: "cycle",
+      jsCopyOnly: true,
+      requestId: "00000000-0000-4000-8000-000000000001",
+    },
+    "PUT",
+  );
+  assert.equal(response.status, 403);
+  assert.equal(admins, 0);
 });
 test("unrestricted caller retains the existing dispatch flow", async () => {
   const { response, admins } = await invoke(false, {});

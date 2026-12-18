@@ -1,5 +1,9 @@
 import { replaceFinalizedInvoice } from "@/lib/replace-finalized-invoice";
-import { hasConfirmedBillingCopy } from "@/lib/billing-email-copy-status";
+import {
+  billingDeliveryState,
+  hasConfirmedBillingCopy,
+  REQUIRED_BILLING_COPY,
+} from "@/lib/billing-email-copy-status";
 import { createBillingWriteLock } from "@/lib/billing-write-lock";
 import { BillingInvoiceFilePicker } from "@/components/BillingInvoiceFilePicker";
 import { mayAppendFinalizedInvoice, mayCreateBulletin } from "@/lib/billing-invoice-access";
@@ -314,7 +318,9 @@ export function BillingV2Module() {
   const [publishDialog, setPublishDialog] = useState<PublishDialogTarget | null>(null);
   const { openPdfPreview, pdfPreviewDialog } = usePdfPreview();
   const [emailMessage, setEmailMessage] = useState("");
-  const [recipientPreview, setRecipientPreview] = useState<string[]>([]);
+  const [previewRecipients, setRecipientPreview] = useState<string[]>([]);
+  const [supportsJsCopy, setSupportsJsCopy] = useState(false);
+  const previewVersion = useRef(0);
   const [recipientCopiesPreview, setRecipientCopiesPreview] = useState<string[] | null>(null);
   const [outsourcedIssuerPreview, setOutsourcedIssuerPreview] = useState<{ emails: string[]; companyName: string } | null>(null);
   const [recipientPreviewLoading, setRecipientPreviewLoading] = useState(false);
@@ -1513,17 +1519,33 @@ export function BillingV2Module() {
     },
     onError: (error: Error) => toast.error(error.message),
   });
-  const requestBillingEmailDispatch = async (payload: { cycleId: string; residueEmissionId?: string; customMessage?: string }) => {
-    const { data, error } = await supabase.functions.invoke("send-billing-emails", { body: payload });
+  const requestBillingEmailDispatch = async (payload: {
+    cycleId: string;
+    residueEmissionId?: string;
+    customMessage?: string;
+  }) => {
+    const { data, error } = await supabase.functions.invoke("send-billing-emails", {
+      body: payload,
+    });
     void qc.invalidateQueries({ queryKey: ["billing-email-deliveries", clientId] });
-    if (error || data?.configured === false) {
-      toast.info("Publicado no portal. O aviso por e-mail ficou aguardando a configuração do Resend.");
+    if (data?.configured === false || error?.context?.status === 503) {
+      toast.info(
+        "Publicado no portal. O aviso por e-mail ficou aguardando a configuração do Resend.",
+      );
+      return;
+    }
+    if (error || data?.failed) {
+      toast.error("BM publicado. Houve falha no envio. Confira o status de e-mail em Emissões.");
       return;
     }
     if (Number(data?.sent || 0) > 0) {
-      toast.success(`${data.sent} aviso${Number(data.sent) === 1 ? "" : "s"} por e-mail enviado${Number(data.sent) === 1 ? "" : "s"}.`);
-    } else if (Number(data?.processed || 0) === 0) {
-      toast.info("Publicado no portal, mas este cliente não possui destinatário de e-mail vinculado.");
+      toast.success(
+        `${data.sent} aviso${Number(data.sent) === 1 ? "" : "s"} por e-mail enviado${Number(data.sent) === 1 ? "" : "s"}.`,
+      );
+    } else {
+      toast.info(
+        "Nenhuma mensagem nova foi enviada. Confira os envios anteriores e pendentes em Emissões.",
+      );
     }
   };
   const setCyclePortalVisibility = useMutation({
@@ -1565,6 +1587,8 @@ export function BillingV2Module() {
     onError: (error: Error) => toast.error(error.message),
   });
   const openPublishConfirmation = async (target: PublishDialogTarget) => {
+    const version = ++previewVersion.current;
+    setSupportsJsCopy(false);
     setPublishDialog(target);
     setEmailMessage("");
     setRecipientPreview([]);
@@ -1573,19 +1597,68 @@ export function BillingV2Module() {
     setRecipientPreviewError("");
     setRecipientPreviewLoading(true);
     const { data, error } = await supabase.functions.invoke("send-billing-emails", {
-      body: { cycleId: target.cycle.id, previewOnly: true },
+      body: {
+        cycleId: target.cycle.id,
+        residueEmissionId: target.residueEmission?.id,
+        previewOnly: true,
+      },
     });
+    if (version !== previewVersion.current) return;
     if (error) {
-      setRecipientPreviewError("Não foi possível conferir os e-mails agora. Verifique a integração antes de enviar.");
+      setRecipientPreviewError(
+        "Não foi possível conferir os e-mails agora. Verifique a integração antes de enviar.",
+      );
     } else {
+      setSupportsJsCopy(data?.supportsJsCopy === true);
       setRecipientPreview(Array.isArray(data?.recipients) ? data.recipients : []);
       setRecipientCopiesPreview(Array.isArray(data?.cc) ? data.cc : null);
-      setOutsourcedIssuerPreview(data?.outsourcedIssuer?.companyName ? data.outsourcedIssuer : null);
+      setOutsourcedIssuerPreview(
+        data?.outsourcedIssuer?.companyName ? data.outsourcedIssuer : null,
+      );
     }
     setRecipientPreviewLoading(false);
   };
+  const { hasPriorSend, pending: recipientPreview } = billingDeliveryState(
+    publishDialog ? (billingEmailDeliveriesQuery.data ?? []) : [],
+    publishDialog?.cycle.id ?? "",
+    publishDialog?.residueEmission?.id ?? null,
+    previewRecipients,
+  );
+  const mayCopyJs =
+    publishDialog &&
+    supportsJsCopy &&
+    hasPriorSend &&
+    !isLocked(publishDialog.cycle) &&
+    (publishDialog.residueEmission ?? publishDialog.cycle).client_portal_visible;
+  const jsCopy = useMutation({
+    mutationFn: async (target: PublishDialogTarget) => {
+      const { data, error } = await supabase.functions.invoke("send-billing-emails", {
+        method: "PUT",
+        body: {
+          cycleId: target.cycle.id,
+          residueEmissionId: target.residueEmission?.id,
+          jsCopyOnly: true,
+          requestId: crypto.randomUUID(),
+        },
+      });
+      if (error || !data?.jsCopyOnly || data.sent !== 1) {
+        throw new Error(
+          error?.context?.status === 409
+            ? "Confira se este BM está publicado e tem um envio anterior."
+            : "Não foi possível confirmar o envio da cópia para a JS.",
+        );
+      }
+    },
+    onSuccess: (_, target) => {
+      toast.success(
+        `Cópia do BM ${target.displayNumber} aceita para envio somente a ${REQUIRED_BILLING_COPY}.`,
+      );
+      setPublishDialog((current) => (current === target ? null : current));
+    },
+    onError: (error: Error) => toast.error(error.message),
+  });
   const confirmPublishAndSend = () => {
-    if (!publishDialog) return;
+    if (!publishDialog || jsCopy.isPending) return;
     if (!hasConfirmedBillingCopy(recipientPreview, recipientCopiesPreview)) {
       toast.error("O servidor ainda não confirmou a cópia para Juliana. Confira a configuração de envio antes de continuar.");
       return;
@@ -2897,7 +2970,7 @@ export function BillingV2Module() {
         </>
       )}
       <Dialog open={Boolean(publishDialog)} onOpenChange={(open) => { if (!open) setPublishDialog(null); }}>
-        <DialogContent className="max-w-2xl">
+        <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Conferir publicação e envio</DialogTitle>
           </DialogHeader>
@@ -2914,13 +2987,36 @@ export function BillingV2Module() {
                 <Eye className="mr-2 h-4 w-4" />Visualizar o BM antes de enviar
               </Button>
 
-              <div className="space-y-2">
+              {hasPriorSend && (
+                <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm">
+                  <p className="font-semibold">Este aviso já foi enviado</p>
+                  <p>Os destinatários de envios anteriores ficam fora do novo envio.</p>
+                  {mayCopyJs && (
+                    <>
+                      <p>Para a JS, usamos a mensagem do último envio, sem alterar a publicação nem avisar os clientes.</p>
+                      <Button type="button" variant="outline" disabled={jsCopy.isPending || setCyclePortalVisibility.isPending || setResidueEmissionPortalVisibility.isPending}
+                        onClick={() => {
+                          if (window.confirm(`Enviar uma cópia do aviso do BM ${publishDialog.displayNumber} somente para ${REQUIRED_BILLING_COPY}?`)) {
+                            jsCopy.mutate(publishDialog);
+                          }
+                        }}>
+                        <Send className="mr-2 h-4 w-4" />
+                        {jsCopy.isPending ? "Enviando cópia…" : "Enviar cópia só para a JS"}
+                      </Button>
+                      <p className="break-all text-xs text-muted-foreground">{REQUIRED_BILLING_COPY}</p>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {(!hasPriorSend || recipientPreview.length > 0 || recipientPreviewLoading || recipientPreviewError) && <div className="space-y-2">
                 <Label>Destinatários e cópias por e-mail</Label>
                 <div className="rounded-lg border p-3 text-sm">
                   {recipientPreviewLoading ? <p className="text-muted-foreground">Conferindo o e-mail do cadastro do cliente, os logins vinculados e a empresa emissora…</p> : recipientPreviewError ? <p className="text-destructive">{recipientPreviewError}</p> : <BillingEmailRecipientsPreview recipients={recipientPreview} copies={recipientCopiesPreview} outsourcedIssuer={outsourcedIssuerPreview} />}
                 </div>
-              </div>
+              </div>}
 
+              {recipientPreview.length > 0 && <>
               <div className="space-y-2">
                 <Label htmlFor="billing-email-message">Mensagem para o cliente <span className="font-normal text-muted-foreground">(opcional)</span></Label>
                 <Textarea id="billing-email-message" value={emailMessage} maxLength={2000} rows={5} onChange={(event) => setEmailMessage(event.target.value)} placeholder="Ex.: Olá! Segue o boletim de medição do período para sua conferência." />
@@ -2928,16 +3024,17 @@ export function BillingV2Module() {
               </div>
 
               <div className="rounded-lg border border-primary/20 bg-primary/5 p-3 text-sm text-muted-foreground">
-                Ao confirmar, o BM será publicado no Portal do Cliente e o aviso será enviado aos e-mails mostrados acima. Quando a nota for emitida por uma terceirizada, o e-mail cadastrado nela também será incluído.
+                Ao confirmar, o BM será publicado no Portal do Cliente e o aviso será enviado aos e-mails mostrados acima. Cada novo envio inclui a cópia para a JS.
               </div>
+              </>}
             </div>
           )}
           <DialogFooter>
             <Button variant="outline" onClick={() => setPublishDialog(null)}>Cancelar</Button>
-            <Button disabled={recipientPreviewLoading || !hasConfirmedBillingCopy(recipientPreview, recipientCopiesPreview) || recipientPreview.length === 0 || Boolean(recipientPreviewError) || setCyclePortalVisibility.isPending || setResidueEmissionPortalVisibility.isPending} onClick={confirmPublishAndSend}>
+            {recipientPreview.length > 0 && <Button disabled={recipientPreviewLoading || !hasConfirmedBillingCopy(recipientPreview, recipientCopiesPreview) || jsCopy.isPending || Boolean(recipientPreviewError) || setCyclePortalVisibility.isPending || setResidueEmissionPortalVisibility.isPending} onClick={confirmPublishAndSend}>
               <Send className="mr-2 h-4 w-4" />
               {setCyclePortalVisibility.isPending || setResidueEmissionPortalVisibility.isPending ? "Publicando…" : "Publicar no portal e enviar e-mail"}
-            </Button>
+            </Button>}
           </DialogFooter>
         </DialogContent>
       </Dialog>

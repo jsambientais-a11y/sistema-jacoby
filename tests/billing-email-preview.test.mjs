@@ -28,7 +28,7 @@ const copyStatusUrl = moduleUrl(
     readFileSync(new URL("../src/lib/billing-email-copy-status.ts", import.meta.url), "utf8"),
   ),
 );
-const { hasConfirmedBillingCopy } = await import(copyStatusUrl);
+const { hasConfirmedBillingCopy, billingDeliveryState } = await import(copyStatusUrl);
 const componentSource = readFileSync(
   new URL("../src/components/BillingEmailRecipientsPreview.tsx", import.meta.url),
   "utf8",
@@ -109,6 +109,9 @@ async function withHandler(run) {
     queued_at: "2000-01-01",
   }));
   const messages = [];
+  const calls = [];
+  const cycle = { status: "closed", client_portal_visible: true };
+  const emission = { display_number: "165.1", client_portal_visible: true, waste_residue_id: "r" };
   let failRecipient = null;
   const query = (table) => {
     const filters = [];
@@ -128,11 +131,13 @@ async function withHandler(run) {
                   bulletin_number: 165,
                   period_start: "2026-11-01",
                   period_end: "2026-11-15",
-                  client_portal_visible: true,
+                  ...cycle,
                 }
-              : table === "outsourced_companies"
-                ? { active: true, legal_name: "Terceirizada Teste", email: addresses[1] }
-                : { name: "Cliente Teste" },
+              : table === "billing_v2_residue_emissions"
+                ? emission
+                : table === "outsourced_companies"
+                  ? { active: true, legal_name: "Terceirizada Teste", email: addresses[1] }
+                  : { name: "Cliente Teste" },
           error: null,
         };
       const matched = rows.filter((row) => filters.every((filter) => filter(row)));
@@ -182,6 +187,7 @@ async function withHandler(run) {
       ? {
           from: query,
           rpc: async (name) => ({
+            called: calls.push(name),
             data:
               name === "billing_portal_email_recipients"
                 ? addresses.map((recipient_email) => ({ recipient_email }))
@@ -218,21 +224,24 @@ async function withHandler(run) {
     .replace('"./recipients.ts"', JSON.stringify(helperUrl));
   try {
     const handler = (await import(`${moduleUrl(compile(source))}#${handlerSequence++}`)).default;
-    const invoke = async (body) => {
+    const invoke = async (body, method = "POST", expected = 200) => {
       const response = await handler.fetch(
         new Request("https://example.invalid", {
-          method: "POST",
+          method,
           headers: { Authorization: "Bearer fake" },
           body: JSON.stringify(body),
         }),
       );
-      assert.equal(response.status, 200);
+      assert.equal(response.status, expected);
       return response.json();
     };
     await run({
       invoke,
       rows,
       messages,
+      cycle,
+      emission,
+      calls,
       fail: (email) => {
         failRecipient = email;
       },
@@ -243,6 +252,76 @@ async function withHandler(run) {
     globalThis.__previewTestClient = old.client;
   }
 }
+const copy = {
+  jsCopyOnly: true,
+  cycleId: "cycle",
+  requestId: "00000000-0000-4000-8000-000000000001",
+};
+
+test("cópia interna usa só o último aviso do BM, preserva fila, ignora destinatários fornecidos e não repete clientes", () =>
+  withHandler(async ({ invoke, rows, messages, calls }) => {
+    Object.assign(rows[0], { status: "sent", custom_message: "Aviso anterior" });
+    Object.assign(rows[1], {
+      status: "sent",
+      residue_emission_id: "other",
+      custom_message: "Outro aviso",
+    });
+    const before = structuredClone(rows);
+    const data = await invoke(
+      { ...copy, recipient_email: "outro@example.invalid", customMessage: "alterada" },
+      "PUT",
+    );
+    assert.equal(data.jsCopyOnly, true);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(rows, before);
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].to, ["js.ambientais@gmail.com"]);
+    assert.deepEqual(messages[0].cc, []);
+    assert.match(messages[0].html, /Aviso anterior/);
+    assert.doesNotMatch(messages[0].html, /alterada|Outro aviso/);
+  }));
+
+test("cópia interna respeita publicação, BM e recorte exatos, sem tocar entregas se o provedor falhar", () =>
+  withHandler(async ({ invoke, rows, messages, calls, cycle, emission, fail }) => {
+    const part = { ...copy, residueEmissionId: "one" };
+    Object.assign(rows[1], { status: "sent", residue_emission_id: "one" });
+    const before = structuredClone(rows);
+    await invoke(copy, "PUT", 409);
+    await invoke({ ...part, cycleId: "unrelated" }, "PUT", 409);
+    await invoke({ ...part, previewOnly: true }, "PUT", 400);
+    await invoke(part, "POST", 400);
+    await invoke({}, "PUT", 400);
+    emission.client_portal_visible = false;
+    await invoke(part, "PUT", 409);
+    emission.client_portal_visible = true;
+    cycle.status = "open";
+    await invoke(part, "PUT", 409);
+    cycle.status = "closed";
+    assert.equal(messages.length, 0);
+    fail("js.ambientais@gmail.com");
+    await invoke(part, "PUT", 502);
+    assert.match(messages[0].subject, /165\.1/);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(rows, before);
+  }));
+
+test("prévia distingue envios concluídos, pendentes e recortes do mesmo BM", () =>
+  withHandler(async ({ rows, invoke, messages }) => {
+    rows[0].status = "sent";
+    rows[1].residue_emission_id = "one";
+    const addresses = rows.map((row) => row.recipient_email.toUpperCase());
+    assert.deepEqual(billingDeliveryState(rows, "cycle", null, addresses), {
+      hasPriorSend: true,
+      pending: addresses.slice(1),
+    });
+    assert.equal(billingDeliveryState(rows, "cycle", "one", addresses).hasPriorSend, false);
+    assert.equal(billingDeliveryState(rows, "other", null, addresses).hasPriorSend, false);
+    await invoke({ cycleId: "cycle" });
+    assert.equal(messages.length, 1);
+    assert.deepEqual(messages[0].to, [rows[2].recipient_email]);
+    assert.equal(rows[1].status, "pending");
+  }));
+
 test("handler: prévia corresponde aos TO/CC das três entregas separadas, sem envios ou mutações na prévia", async () =>
   withHandler(async ({ invoke, rows, messages }) => {
     const before = structuredClone(rows);
