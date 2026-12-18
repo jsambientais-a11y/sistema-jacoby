@@ -1,6 +1,7 @@
 \set ON_ERROR_STOP on
 -- Disposable PostgreSQL fixture; run only in a new empty local cluster.
 CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE anon NOLOGIN;
 CREATE ROLE service_role NOLOGIN;
 CREATE SCHEMA auth;
 CREATE SCHEMA storage;
@@ -10,6 +11,8 @@ CREATE TABLE public.profiles(id uuid PRIMARY KEY,is_active boolean DEFAULT true)
 CREATE TABLE public.user_roles(user_id uuid,role public.app_role);
 CREATE TABLE public.user_permissions(user_id uuid PRIMARY KEY,permissions text[]);
 CREATE TABLE public.client_user_links(user_id uuid,client_id uuid);
+CREATE TABLE public.clients(id uuid PRIMARY KEY,name text);
+CREATE TABLE public.attachments(id uuid DEFAULT gen_random_uuid(),task_id uuid,uploaded_by uuid,storage_path text,created_at timestamptz DEFAULT now());
 CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid$$;
 CREATE FUNCTION public.has_role(target_user uuid,target_role public.app_role) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $$SELECT EXISTS(SELECT 1 FROM public.user_roles WHERE user_id=target_user AND role=target_role)$$;
 CREATE FUNCTION public.has_app_permission(required_permission text) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER AS $$SELECT required_permission NOT IN ('finance','movement_settings') AND (public.has_role(auth.uid(),'admin') OR EXISTS(SELECT 1 FROM public.user_permissions WHERE user_id=auth.uid() AND required_permission=ANY(permissions)))$$;
@@ -29,6 +32,7 @@ CREATE TABLE public.billing_v2_cycle_services(id uuid PRIMARY KEY,cycle_id uuid 
 CREATE TABLE public.billing_v2_movements(id uuid PRIMARY KEY,cycle_id uuid);
 CREATE TABLE public.billing_v2_movement_attachments(movement_id uuid,storage_path text);
 CREATE TABLE storage.objects(id uuid DEFAULT gen_random_uuid(),bucket_id text NOT NULL,name text NOT NULL,UNIQUE(bucket_id,name));
+ALTER TABLE storage.objects ADD COLUMN owner_id text, ADD COLUMN created_at timestamptz DEFAULT now();
 ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
 CREATE POLICY fixture_billing_insert ON storage.objects FOR INSERT TO authenticated WITH CHECK(bucket_id='movement-documents' AND public.has_app_permission('billing'));
 CREATE POLICY fixture_billing_select ON storage.objects FOR SELECT TO authenticated USING(public.has_app_permission('billing'));

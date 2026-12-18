@@ -856,6 +856,13 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
           {clientId && (
             <div className="space-y-2 rounded-md border border-primary/20 bg-primary/5 p-3">
               <p className="text-sm font-medium">Solicitação de documento no portal</p>
+              {task?.client_document_submitted_at && task.client_id === clientId && (
+                <p className="rounded-md border border-primary/20 bg-background p-2 text-sm font-medium text-primary">
+                  Cliente concluiu o envio em{" "}
+                  {format(new Date(task.client_document_submitted_at), "dd/MM/yyyy 'às' HH:mm")}.{" "}
+                  Confira os documentos na aba Arquivos.
+                </p>
+              )}
               <label className="flex cursor-pointer items-center gap-2 text-sm">
                 <Checkbox
                   checked={clientDocumentRequest}
@@ -876,9 +883,9 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
                 Exibir a solicitação no portal do cliente
               </label>
               <p className="text-xs text-muted-foreground">
-                Ao salvar uma solicitação visível e pendente, os logins ativos vinculados ao cliente
-                recebem um aviso no sino do portal. Não envia e-mail. O cliente verá o título, a
-                descrição, o prazo e os arquivos desta solicitação.
+                O cliente recebe um aviso no portal e vê o título, a descrição, o prazo e os
+                arquivos. Ao concluir o envio, ele avisa a Juliana pelo sistema. A tarefa continua
+                aberta para conferência.
               </p>
             </div>
           )}
@@ -955,7 +962,7 @@ export function TaskDialog({ open, onOpenChange, task, defaultColumnId, initialT
 
           {(
 
-            <Tabs defaultValue="subtasks">
+            <Tabs defaultValue={task?.client_document_submitted_at ? "files" : "subtasks"}>
               <TabsList>
                 <TabsTrigger value="subtasks">Subtarefas ({!currentTaskId && templateDraft ? templateDraft.steps.length : subtasks.length})</TabsTrigger>
                 <TabsTrigger value="comments">Comentários ({comments.length})</TabsTrigger>

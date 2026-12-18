@@ -967,6 +967,8 @@ export type Database = {
       }
       tasks: {
         Row: {
+          client_document_requested_at: string | null;
+          client_document_submitted_at: string | null;
           assignee_id: string | null
           assigned_at: string | null
           assigned_by: string | null
@@ -1159,7 +1161,11 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      prepare_recurring_billing_bulletins: { Args: { target_id: string }; Returns: number }
+      submit_client_document_request: {
+        Args: { target_task_id: string };
+        Returns: string;
+      };
+      prepare_recurring_billing_bulletins: { Args: { target_id: string }; Returns: number };
       copy_previous_recurring_bulletin_values: { Args: { target_cycle_id: string }; Returns: number }
       finalize_reviewed_recurring_billing_bulletins: {
         Args: { target_id: string; reviewed_values: Json }

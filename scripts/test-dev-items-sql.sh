@@ -15,4 +15,6 @@ psql -h "$jacoby_test_dir" -p 55437 -U "$(id -un)" -d postgres -v ON_ERROR_STOP=
  -f supabase/migrations/20261103233000_lock_finalized_bulletins_per_user.sql \
  -f supabase/migrations/20261115120000_task_document_request_notifications.sql \
  -f supabase/migrations/20261115121000_allow_scoped_finalized_invoice_append.sql \
- -f tests/sql/dev-items-assertions.sql
+ -f supabase/migrations/20261218143000_client_document_submission.sql \
+ -f tests/sql/dev-items-assertions.sql \
+ -f tests/sql/client-document-submission.sql

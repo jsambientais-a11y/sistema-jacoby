@@ -38,6 +38,8 @@ import {
 import { EnvironmentSwitch } from "@/components/EnvironmentSwitch";
 import { NotificationBell } from "@/components/NotificationBell";
 import { AssignmentPopup } from "@/components/AssignmentPopup";
+import { ClientDocumentPopup } from "@/components/ClientDocumentPopup";
+import { isPendingRequest } from "@/lib/portal-document-requests";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import jacobyLogoFull from "@/assets/jacoby-logo.svg";
 import jacobyLogoDark from "@/assets/jacoby-logo-dark.svg";
@@ -146,6 +148,7 @@ export function AppShell({
     pathname === "/portal/unidades" ||
     pathname === "/portal/conta" ||
     pathname === "/portal/documentos" ||
+    pathname === "/portal/entregas" ||
     pathname === "/portal/movimentacoes" ||
     pathname === "/portal/projetos" ||
     (pathname === "/portal/residuos" && activeWasteTab === "relatorios");
@@ -432,7 +435,7 @@ export function AppShell({
         </div>
         {children}
       </main>
-      <AssignmentPopup />
+      {isClient ? <ClientDocumentPopup key={user?.id} /> : <AssignmentPopup />}
     </div>
   );
 }
@@ -453,12 +456,9 @@ function PortalNavGroup({
   onNavigate?: () => void;
 }) {
   const { data: portalTasks = [] } = useTasks();
+  const { clientId } = useAuth();
   const hasPendingRequests =
-    isClient &&
-    portalTasks.some(
-      (task) =>
-        task.client_portal_visible && task.client_document_request && task.status !== "done",
-    );
+    isClient && portalTasks.some((task) => isPendingRequest(task, clientId));
   const item =
     "jacoby-nav-link flex items-center gap-3 rounded-lg px-3 py-2 text-sm text-sidebar-foreground hover:bg-sidebar-accent/50";
   if (!expanded)

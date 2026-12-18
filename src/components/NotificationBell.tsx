@@ -41,7 +41,7 @@ export function NotificationBell() {
       notifications().order("created_at", { ascending: false }).limit(30),
       notifications()
         .eq("is_read", false)
-        .in("type", ASSIGNMENT_NOTIFICATION_TYPES)
+        .in("type", [...ASSIGNMENT_NOTIFICATION_TYPES, "document_submitted"])
         .order("created_at", { ascending: false })
         .limit(20),
     ]);
@@ -71,6 +71,7 @@ export function NotificationBell() {
     void load();
     startPolling();
     document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("jacoby:document-submitted", load);
     const channel = supabase
       .channel(`notifications-${user.id}-${Math.random().toString(36).slice(2)}`)
       .on(
@@ -78,6 +79,8 @@ export function NotificationBell() {
         { event: "*", schema: "public", table: "notifications", filter: `user_id=eq.${user.id}` },
         (payload: any) => {
           const type = payload.new?.type ?? payload.old?.type;
+          if (type === "document_request" || type === "document_submitted")
+            void qc.invalidateQueries({ queryKey: ["tasks"] });
           if (type === "assignment" || type === "subtask_assignment" || type === "collaborator_assignment") refreshAssignedWork();
           void load();
         },
@@ -85,6 +88,7 @@ export function NotificationBell() {
       .subscribe();
     return () => {
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("jacoby:document-submitted", load);
       stopPolling();
       supabase.removeChannel(channel);
     };
@@ -116,7 +120,13 @@ export function NotificationBell() {
     if (!n.is_read) await markRead(n.id);
     setOpen(false);
     if (n.type === "document_request" && n.task_id) {
+      await qc.invalidateQueries({ queryKey: ["tasks"], exact: true, refetchType: "all" });
       navigate({ to: "/portal/entregas", search: { request: n.task_id } });
+      return;
+    }
+    if (n.type === "document_submitted" && n.task_id) {
+      await qc.invalidateQueries({ queryKey: ["tasks"], exact: true, refetchType: "all" });
+      navigate({ to: "/tasks/list", search: { task: n.task_id, mine: undefined } });
       return;
     }
     if (n.type === "document_expiry") {

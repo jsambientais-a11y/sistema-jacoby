@@ -37,6 +37,9 @@ export interface Task {
   card_width: number | null;
   client_portal_visible: boolean;
   client_document_request: boolean;
+  client_document_requested_at?: string | null;
+  client_document_submitted_at?: string | null;
+  is_demo?: boolean;
 }
 export interface TaskStatus {
   id: string;
@@ -145,9 +148,11 @@ export function useClientInvoices() {
 }
 
 
-export function useTasks() {
+export function useTasks(refetchInterval: number | false = false) {
   return useQuery<Task[]>({
     queryKey: ["tasks"],
+    refetchInterval,
+    ...(refetchInterval ? { refetchOnMount: "always" as const } : {}),
     queryFn: async () => {
       // Soft-delete strategy: deleted tasks stay in the database, but normal screens hide them.
       const { data, error } = await supabase

@@ -1,3 +1,4 @@
+import { descriptionToPlainText } from "@/lib/portal-document-requests";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarDays, ChevronDown, CircleAlert, CircleCheck, ClipboardList } from "lucide-react";
@@ -36,16 +37,6 @@ function parseDeadline(value: string | null) {
   if (brazilian) { const date = new Date(`${brazilian[3]}-${brazilian[2]}-${brazilian[1]}T12:00:00`); return Number.isNaN(date.getTime()) ? null : date; }
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function descriptionToPlainText(value: string) {
-  return value
-    .replace(/<br\s*\/?>(\r?\n)?/gi, "\n")
-    .replace(/<\/p>\s*<p[^>]*>/gi, "\n\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .trim();
 }
 
 function ClientProjectsPage() {
